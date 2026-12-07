@@ -13,7 +13,7 @@ def main():
                     help='Default: off for takeoff-land/rectangle, 8x8_15 for manual/record')
     ap.add_argument('--slam',action='store_true',
                     help='Run onboard NanoSLAM (ICP + PGO) and upload the graph to the laptop after landing; '
-                         'needs a ToF profile (8x8_15, 4x4_30 or 4x4_60). Receive with laptop/nanoslam_receive.py')
+                         'needs a ToF profile (8x8_15, 4x4_30 or 4x4_60). Receive with laptop/mapping/nanoslam_receive.py')
     ap.add_argument('--slam-interval-ms',type=int,
                     help='NanoSLAM pose interval (default 1500). The graph holds 64 poses, so '
                          'flights longer than ~90 s need e.g. 2000')
@@ -39,6 +39,14 @@ def main():
         ap.error('--slam-interval-ms needs --slam and must be 600-10000')
     if args.name and not args.name.replace('-','').replace('_','').isalnum():
         ap.error('--name may only contain letters, digits, - and _')
+    secrets_file=ROOT/'config'/'sdkconfig.secrets'
+    if not secrets_file.is_file():
+        ap.error(f'{secrets_file} is missing: put CONFIG_WIFI_SSID="..." and CONFIG_WIFI_PASSWORD="..." '
+                 'there (it is gitignored; the tracked sdkconfig keeps them empty)')
+    secrets={}
+    for line in secrets_file.read_text().splitlines():
+        if line.startswith('CONFIG_') and '=' in line:
+            key,value=line.split('=',1); secrets[key]=value
     directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-"+args.name if args.name else ""}'
     directory.mkdir(parents=True,exist_ok=True)
     config=directory/'sdkconfig'
@@ -62,6 +70,9 @@ def main():
         settings['CONFIG_VL53L5CX_DISABLE_'+field]='y'
     lines=[line for line in text.splitlines() if not any(line.startswith(k+'=') or line==f'# {k} is not set' for k in settings)]
     lines += [f'# {k} is not set' if v=='n' else f'{k}={v}' for k,v in settings.items()]
+    # Credentials last, so they replace the empty values in the tracked sdkconfig.
+    lines=[line for line in lines if not any(line.startswith(k+'=') for k in secrets)]
+    lines += [f'{k}={v}' for k,v in secrets.items()]
     config.write_text('\n'.join(lines)+'\n'); os.chmod(config,0o600)
     label='ToF OFF (no obstacle checks)' if without_tof else f'{side}x{side} {hz} Hz'
     print(f'Prepared {args.stage}, {label}{", NanoSLAM on" if args.slam else ""}: {config}')

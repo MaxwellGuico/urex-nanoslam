@@ -213,6 +213,29 @@ def test_baseline_rejects_active_or_inconsistent_tof_profile(tmp_path,side,hz):
         finally:
             if process.poll() is None: process.kill(); process.wait()
 
+def write_secrets(root,ssid='test-ssid',password='test-pass'):
+    (root/'config').mkdir(exist_ok=True)
+    (root/'config/sdkconfig.secrets').write_text(f'CONFIG_WIFI_SSID="{ssid}"\nCONFIG_WIFI_PASSWORD="{password}"\n')
+
+def copy_prepare(tmp_path):
+    script=tmp_path/'scripts/prepare_experiment.py'
+    script.parent.mkdir(); script.write_text((ROOT/'scripts/prepare_experiment.py').read_text())
+    (tmp_path/'sdkconfig').write_text('CONFIG_WIFI_SSID=""\nCONFIG_WIFI_PASSWORD=""\n')
+    return script
+
+def test_prepare_applies_secrets_last(tmp_path):
+    script=copy_prepare(tmp_path); write_secrets(tmp_path,'lab','hunter2')
+    subprocess.run([sys.executable,str(script),'--stage','record'],check=True,capture_output=True)
+    lines=(tmp_path/'build-experiments/record-8x8_15/sdkconfig').read_text().splitlines()
+    assert lines.count('CONFIG_WIFI_SSID="lab"')==1 and lines.count('CONFIG_WIFI_PASSWORD="hunter2"')==1
+    assert 'CONFIG_WIFI_PASSWORD=""' not in lines
+
+def test_prepare_refuses_without_secrets(tmp_path):
+    script=copy_prepare(tmp_path)
+    r=subprocess.run([sys.executable,str(script),'--stage','record'],capture_output=True,text=True)
+    assert r.returncode!=0 and 'sdkconfig.secrets' in r.stderr
+    assert not (tmp_path/'build-experiments/record-8x8_15/sdkconfig').exists()
+
 @pytest.mark.parametrize('stage,profile,disabled', [
     ('takeoff-land',None,True),('rectangle','off',True),
     ('record','8x8_15',False),('record','4x4_30',False),('manual',None,False)])
@@ -222,6 +245,7 @@ def test_prepared_profiles_isolate_flight_and_sensor_workloads(tmp_path,stage,pr
     script.parent.mkdir(); script.write_text((ROOT/'scripts/prepare_experiment.py').read_text())
     original='CONFIG_NANOSLAM_ENABLED=y\nCONFIG_EXPERIMENT_WITHOUT_TOF=y\nCONFIG_TOF_RATE_HZ=60\n'
     (tmp_path/'sdkconfig').write_text(original)
+    write_secrets(tmp_path)
     command=[sys.executable,str(script),'--stage',stage]
     if profile is not None: command+=['--profile',profile]
     subprocess.run(command,check=True,capture_output=True)
