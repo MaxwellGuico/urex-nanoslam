@@ -24,7 +24,7 @@ best map of the day: complete upload, rectangle square to the room, and the inte
 | 11 | 3 x 5 m | `...-upload6` | **DONE** | Upload complete (58/58, all in the first round). SLAM 30/57 consecutive, 10/35 loops |
 
 Builds are in `build-experiments/rectangle-8x8_15-slam-big-int10ms-*`. Data: `results/experiments/`
-and `results/slam/8x8_15hz_run{N}_20261113_*`. PX4 logs: QGC `Logs/Nov13/log_16..18` = runs 1-3.
+and `results/mapping/8x8_15hz_run{N}_20261113_*`. PX4 logs: QGC `Logs/Nov13/log_16..18` = runs 1-3.
 
 ## Changes
 
@@ -32,7 +32,7 @@ and `results/slam/8x8_15hz_run{N}_20261113_*`. PX4 logs: QGC `Logs/Nov13/log_16.
 | --- | --- | --- | --- |
 | 1 | SLAM odometry yaw sigma 1 deg -> 0.1 deg: heading follows PX4, ICP corrects position only | `components/nanoslam/slam.h` | Run 16 (Nov 8): SLAM rotated poses up to 3.8 deg off PX4; now 0.10 deg. `test_run16_heading_follows_px4` |
 | 2 | No-target marker: columns with nothing within 2.5 m upload as `SCAN_NO_TARGET` (-2); ICP ignores them | `components/nanoslam/scan.c` | `test_reduce_frame_no_target` |
-| 2b | Map rule D (now the default): no-target beams clear free space to 2.5 m, stopping before walls seen by hits. 3-panel `map_overview.png` per run. `--rebuild` regenerates runs in place | `laptop/make_occupancy_grid.py`, `laptop/nanoslam_receive.py` | `test_clear_beams_mark_free_space_and_stop_at_walls`, round-trip and rebuild tests. All runs in `results/slam` rebuilt |
+| 2b | Map rule D (now the default): no-target beams clear free space to 2.5 m, stopping before walls seen by hits. 3-panel `map_overview.png` per run. `--rebuild` regenerates runs in place | `laptop/mapping/make_occupancy_grid.py`, `laptop/mapping/nanoslam_receive.py` | `test_clear_beams_mark_free_space_and_stop_at_walls`, round-trip and rebuild tests. All runs in `results/mapping` rebuilt |
 | 3 | Rectangle laid out from the drone's nose at takeoff, not PX4's north | `main/experiment_plan.c`, `main/experiment_task.c` | Mission simulator measures the rectangle in the takeoff frame (heading 0.4 rad) |
 | 4 | Health-check race: ages from timestamps written by other tasks are signed, so a message stamped 1 ms after the loop's clock read counts as fresh. The firmware now logs why it lands (serial only) | `main/experiment_task.c`, `main/tof_task.c` | Simulator scenario 12 (messages 1 ms ahead) aborted before, completes now |
 | 5 | ICP runs in a frame centred on the reference pose, not the world origin | `components/nanoslam/slam.c` | Run 2 replay: 0/47 -> 33/47 consecutive, 0/21 -> 12/21 loops. Room-loop test at 80 m offset |

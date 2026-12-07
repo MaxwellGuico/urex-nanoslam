@@ -18,9 +18,16 @@ ETH NanoSLAM via Duncan Lau's ESP32-S3 firmware).
 | `components/espressif__esp32-camera/` | Camera driver used by the AprilTag task |
 | `components/esp-apriltag/` | AprilTag detector |
 | `components/mavlink/` | MAVLink component and generated C headers |
-| `laptop/` | Host-side mission, relay, visualization, and diagnostic tools |
-| `experiments/` | Bench procedure and the latest serial logs, grouped by ToF power source |
-| `UREX_INTEGRATION.md` | Integration status and known limitations |
+| `components/localisation/` | Onboard scan-to-map localisation (NDT, ICP, MCL, AMCL), host tests |
+| `config/` | ToF geometry, per-method sdkconfig fragments (`sdkconfig.ndt` …), gitignored `sdkconfig.secrets` |
+| `qgc-params/` | PX4 parameter files exported from QGroundControl |
+| `maps/` | Map blobs exported from a mapping run for onboard localisation |
+| `laptop/` | Mission, relay, visualisation and diagnostic tools |
+| `laptop/mapping/` | NanoSLAM receiver, offline SLAM, occupancy grid |
+| `laptop/localisation/` | Map export, localisation log receiver, offline localisation, evaluation |
+| `laptop/common/` | Shared helpers (run naming, telemetry alignment) |
+| `docs/` | Integration notes (`UREX_INTEGRATION.md`), flight test notes (`docs/experiments/`) |
+| `results/` (gitignored) | `mapping/<run>/`, `localisation/<method>/<run>/`, `logs/` (build/monitor logs) |
 
 Generated build output, editor databases, Python caches, and `sdkconfig.old` are intentionally
 excluded from version control.
@@ -65,7 +72,7 @@ optional; experiment profiles disable it to avoid duplicate traffic.
 ## Build
 
 For offline ICP/PGO and a Nav2 occupancy grid from recorded experiment CSVs,
-see [the two-stage laptop pipeline](laptop/OFFLINE_SLAM.md).
+see [the two-stage laptop pipeline](laptop/mapping/OFFLINE_SLAM.md).
 
 The latest hardware run used ESP-IDF 6.0.2 and a Seeed Studio XIAO ESP32S3 Sense.
 
@@ -83,13 +90,13 @@ kept. Each invocation prints and saves the exact command, timestamp, Git revisio
 output, and exit status. A sibling `.evidence` directory preserves the full commit ID, tracked
 binary patch, untracked files, `sdkconfig`, defaults, partition/dependency inputs, and hashes of the
 resulting ELF and binaries. This makes dirty development images reproducible without silently
-committing unrelated work. Routine logs and evidence go into the ignored `run-logs/` directory so
+committing unrelated work. Routine logs and evidence go into the ignored `results/logs/` directory so
 they do not accidentally bloat Git history. Evidence can contain Wi-Fi credentials from
 `sdkconfig`; keep it private or scrub secrets before sharing. Copy only review-worthy hardware logs
-into `experiments/` with descriptive filenames. Historical power-comparison logs
+into `docs/experiments/` (notes) and `results/logs/` (logs) with descriptive filenames. Historical power-comparison logs
 remain in their original subdirectories.
 
-For a hardware run (monitor logs are saved under `run-logs/hardware/`):
+For a hardware run (monitor logs are saved under `results/logs/hardware/`):
 
 ```bash
 ./scripts/idf_logged.sh -p /dev/ttyACM0 flash monitor
@@ -137,10 +144,10 @@ uploads the graph over Wi-Fi (UDP `CONFIG_NANOSLAM_UPLOAD_PORT`, default 5008). 
 the map:
 
 ```bash
-python3 laptop/nanoslam_receive.py            # leave running, then land and disarm
+python3 laptop/mapping/nanoslam_receive.py            # leave running, then land and disarm
 ```
 
-Each run is written to `results/slam/<profile>_run<N>_<date>_<time>/` (e.g.
+Each run is written to `results/mapping/<profile>_run<N>_<date>_<time>/` (e.g.
 `8x8_15hz_run3_20261108_154646`), the same name as that flight's `results/experiments/` recording: `overview.png` (raw vs optimised
 trajectory, points, ICP constraints), `map/` (Nav2 `map.pgm` + `map.yaml`, optimised poses),
 `map-raw/` (same with PX4 odometry, for comparison), `slam_result.npz`, CSVs, and
@@ -217,11 +224,11 @@ This is research context, not a competition requirement. The index reported
 
 ## Latest bench logs
 
-The preserved logs are indexed in [`experiments/README.md`](experiments/README.md#preserved-log-index).
+The preserved logs are indexed in [`docs/experiments/README.md`](docs/experiments/README.md#preserved-log-index).
 Power conditions are explicit in the directory names:
 
-- `experiments/with-external-tof-power/`
-- `experiments/without-external-tof-power/`
+- `results/logs/experiments/with-external-tof-power/`
+- `results/logs/experiments/without-external-tof-power/`
 
 The logs are evidence from props-off development runs, including failures. They are not proof that
 the firmware is ready for flight.
@@ -230,5 +237,5 @@ the firmware is ready for flight.
 
 The most relevant project changes are the NanoSLAM bridge and upload in `main/slam_bridge.c`, ToF
 acquisition and recovery in `main/tof_task.c`, PX4 pose handling (including jump-free SLAM odometry)
-in `main/mavlink_task.c`, and the SLAM implementation in `components/nanoslam/`. See `UREX_INTEGRATION.md` for the current
-status and `experiments/README.md` for reproduction steps and interpretation guidance.
+in `main/mavlink_task.c`, and the SLAM implementation in `components/nanoslam/`. See `docs/UREX_INTEGRATION.md` for the current
+status and `docs/experiments/README.md` for reproduction steps and interpretation guidance.

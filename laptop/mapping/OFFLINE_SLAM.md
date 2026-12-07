@@ -10,7 +10,7 @@ pose-graph computation is needed.
 Dependencies (inside your Python environment):
 
 ```bash
-python3 -m pip install -r laptop/requirements-offline.txt
+python3 -m pip install -r laptop/mapping/requirements-offline.txt
 ```
 
 Set the actual run directory, containing both CSVs:
@@ -23,10 +23,10 @@ Review and edit `config/experiments/tof_geometry.example.json` first, or supply
 your own geometry JSON. Then run:
 
 ```bash
-python3 laptop/offline_slam.py "$RUN" \
+python3 laptop/mapping/offline_slam.py "$RUN" \
   --geometry config/experiments/tof_geometry.example.json
 
-python3 laptop/make_occupancy_grid.py "$RUN/slam/slam_result.npz" \
+python3 laptop/mapping/make_occupancy_grid.py "$RUN/slam/slam_result.npz" \
   --output "$RUN/nav2-map" --resolution 0.05 --preview
 ```
 
@@ -56,7 +56,7 @@ corner, and the image filename is relative to the YAML file.
 To compare against the original PX4 trajectory:
 
 ```bash
-python3 laptop/make_occupancy_grid.py "$RUN/slam/slam_result.npz" \
+python3 laptop/mapping/make_occupancy_grid.py "$RUN/slam/slam_result.npz" \
   --output "$RUN/nav2-map-raw" --raw --resolution 0.05 --preview
 ```
 

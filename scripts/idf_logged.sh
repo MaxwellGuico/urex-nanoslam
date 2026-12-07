@@ -12,8 +12,8 @@ Examples:
   ./scripts/idf_logged.sh -p /dev/ttyACM0 flash monitor
   ./scripts/idf_logged.sh -p /dev/ttyACM0 monitor
 
-Build logs are saved under run-logs/builds/ and monitor logs under
-run-logs/hardware/. A sibling .evidence directory records the
+Build logs are saved under results/logs/builds/ and monitor logs under
+results/logs/hardware/. A sibling .evidence directory records the
 exact Git state, tracked patch, untracked files, configuration, and artifact
 hashes. Press Ctrl+] to leave the IDF monitor.
 EOF
@@ -75,7 +75,7 @@ else
     operation="idf-command"
 fi
 
-log_dir="$project_dir/run-logs/$log_subdir"
+log_dir="$project_dir/results/logs/$log_subdir"
 log_file="$log_dir/${timestamp}-${operation}.log"
 evidence_dir="$log_dir/${timestamp}-${operation}.evidence"
 mkdir -p -- "$log_dir"

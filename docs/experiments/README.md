@@ -106,7 +106,7 @@ idf.py --version
 ./scripts/idf_logged.sh build
 ```
 
-The wrapper saves every build terminal under `run-logs/builds/` and creates a sibling `.evidence`
+The wrapper saves every build terminal under `results/logs/builds/` and creates a sibling `.evidence`
 directory containing the exact Git/configuration snapshot and build hashes. This evidence may
 contain Wi-Fi credentials copied from `sdkconfig`; keep it private or scrub secrets before sharing.
 Connect the PX4 telemetry link and ESP32-S3, then flash and capture the hardware run:
@@ -118,7 +118,7 @@ Connect the PX4 telemetry link and ESP32-S3, then flash and capture the hardware
 Press `Ctrl+]` to stop the monitor. Do not disconnect or move the drone until at least one `NANOMAP`
 record has appeared after the experiment. Map records are emitted every 10 seconds in bench mode.
 
-Monitor logs are automatically placed in `run-logs/hardware/`. These routine logs
+Monitor logs are automatically placed in `results/logs/hardware/`. These routine logs
 are ignored by Git. After checking a run, copy the useful log into `experiments/`
 with a descriptive, dated filename so it becomes part of the preserved review
 evidence. Historical power-comparison logs remain in their original subdirectories.

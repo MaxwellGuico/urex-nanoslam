@@ -1,0 +1,35 @@
+menu "Localisation"
+
+    config LOC_ENABLED
+        bool "Localise against a saved map and send VISION_POSITION_ESTIMATE to PX4"
+        default n
+        help
+          Each ToF scan is matched against the map embedded from maps/. Accepted
+          poses go to PX4 EKF2 as VISION_POSITION_ESTIMATE (fused only when
+          EKF2_EV_CTRL is set). Build per method with
+          scripts/prepare_experiment.py --loc ndt|icp|mcl|amcl.
+
+    choice LOC_METHOD
+        prompt "Localisation method"
+        depends on LOC_ENABLED
+        default LOC_METHOD_NDT
+
+        config LOC_METHOD_NDT
+            bool "NDT (0.5 m cells)"
+        config LOC_METHOD_ICP
+            bool "Point-to-line ICP (3 cm points + normals)"
+        config LOC_METHOD_MCL
+            bool "MCL / AMCL (likelihood field, particles)"
+    endchoice
+
+    config LOC_AMCL
+        bool "Adaptive MCL (KLD particle count + random injection)"
+        depends on LOC_METHOD_MCL
+        default n
+
+    config LOC_MAP_FILE
+        string "Map blob in maps/ to embed"
+        depends on LOC_ENABLED
+        default "run11_ndt.bin"
+
+endmenu

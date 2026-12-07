@@ -23,7 +23,7 @@ see its README) driven by `main/slam_bridge.c`, which
   commits the result unless it moves the newest pose by more than 0.5 m;
 - after disarming runs a final optimisation and uploads raw poses, optimised poses, scans, and
   constraints to the laptop over UDP (`main/slam_upload.h`), where
-  `laptop/nanoslam_receive.py` builds the occupancy map and a Nav2 `map.pgm`.
+  `laptop/mapping/nanoslam_receive.py` builds the occupancy map and a Nav2 `map.pgm`.
 
 It does **not** send MAVLink messages, alter setpoints, change the vehicle's flight estimator, or
 feed the corrected pose into navigation (`slam_bridge_odom_to_map()` exists but is unused).
@@ -84,7 +84,7 @@ assigned to Core 1 when camera support is enabled later.
 
 ## Props-off acceptance test
 
-1. Start `python3 laptop/nanoslam_receive.py` on the laptop at `CONFIG_HOST_IPV4_ADDR`.
+1. Start `python3 laptop/mapping/nanoslam_receive.py` on the laptop at `CONFIG_HOST_IPV4_ADDR`.
 2. Boot the ESP32-S3 with propellers removed; confirm `NanoSLAM ready` and the MAVLink `RX/5s`
    line with position and attitude ages below 250 ms.
 3. For a hand-carried test without arming, build with `CONFIG_NANOSLAM_RECORD_DISARMED=y`;

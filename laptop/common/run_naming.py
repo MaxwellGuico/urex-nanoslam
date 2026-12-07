@@ -2,7 +2,7 @@
 
 Format: <profile>_run<N>_<YYYYmmdd>_<HHMMSS>, e.g. 8x8_15hz_run3_20261108_154646.
 <profile> is the ToF profile (8x8_15hz, 4x4_30hz, ... or tofoff). N counts runs of
-that profile on that day, across results/experiments and results/slam, starting
+that profile on that day, across results/experiments and results/mapping, starting
 at 1. A SLAM upload reuses the name of the experiment recording it belongs to, so
 one flight has the same name in both folders.
 """

@@ -19,3 +19,15 @@ __pycache__/
 # Isolated local experiment configurations contain Wi-Fi credentials
 build-experiments/
 results/
+
+# graphify knowledge-graph output (generated)
+graphify-out/
+
+# Build directories (idf.py -B build-<method>, build-experiments/)
+build*/
+
+# pytest cache
+.pytest_cache/
+
+# Wi-Fi credentials: applied by scripts/prepare_experiment.py, never committed
+config/sdkconfig.secrets

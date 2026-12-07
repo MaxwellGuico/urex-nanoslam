@@ -18,16 +18,16 @@ be accompanied by, or offer, the corresponding source.
 | --- | --- |
 | `scan.c` | Reduce each frame to one range per column (median of the centre rows: 2-5 of 8x8, 1-2 of 4x4; rows must agree within 100 mm), project 5 frames x 8 sensors x 8 (or 4) columns to points |
 | `slam_graph.c` | Up to 64 poses, their raw odometry poses and scans (scans in PSRAM) |
-| `icp/icp_line.c` | Point-to-line ICP (default), ported from `laptop/offline_slam.py` |
+| `icp/icp_line.c` | Point-to-line ICP (default), ported from `laptop/mapping/offline_slam.py` |
 | `icp/icp.c` | Point-to-point ICP with SVD (ETH/Friess), selectable |
 | `slam.c` | ICP constraints between consecutive scans and to the closest earlier pose (loop closure), gated on correction size and match quality, then `ls_slam_odometry` with raw-odometry edges and per-axis weights |
 | `ls-slam/` | ETH Gauss-Newton solver: sparse H, reverse Cuthill-McKee ordering, sparse Cholesky, 3 iterations; per-axis edge weights added |
 
 ToF settings that matter for SLAM are recorded in
-[`experiments/tof-integration-time-2026-11-08.md`](../../experiments/tof-integration-time-2026-11-08.md).
+[`experiments/tof-integration-time-2026-11-08.md`](../../docs/experiments/tof-integration-time-2026-11-08.md).
 The 2026-11-13 flight tests and fixes (heading weight, no-target free space, ICP frame, mission
 layout, health-check race) are in
-[`experiments/flight-tests-2026-11-13.md`](../../experiments/flight-tests-2026-11-13.md).
+[`experiments/flight-tests-2026-11-13.md`](../../docs/experiments/flight-tests-2026-11-13.md).
 
 ## Differences from ETH NanoSLAM
 
@@ -85,7 +85,7 @@ poses by up to 24 cm).
 ## ICP method
 
 `CONFIG_NANOSLAM_ICP_POINT_TO_LINE` (default on) uses `icp/icp_line.c`, a port of the
-point-to-line ICP in `laptop/offline_slam.py`: it fits local wall lines in the reference scan and
+point-to-line ICP in `laptop/mapping/offline_slam.py`: it fits local wall lines in the reference scan and
 minimises each point's distance to those lines, and rejects single-wall, low-overlap or poor-fit
 matches. ETH's point-to-point ICP (`icp/icp.c`) pulls points onto individual old points;
 because ToF zones hit different spots on a wall from each pose, it slides scans along walls (on

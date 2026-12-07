@@ -19,6 +19,8 @@ import selectors
 import socket
 import time
 from contextlib import ExitStack
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'common'))
 from protocol import TelemetryPacket, parse_telemetry, CommandPacket, build_command, CMD_LAND
 from experiment_protocol import decode_native, build_experiment, mission_waypoints, PHASES
 from run_naming import next_run_name, profile_label
@@ -135,7 +137,7 @@ def main(argv=None):
     if args.mode=='manual' and args.execute: ap.error('manual mode only records; omit --execute')
     # <profile>_run<N>_<date>_<time>; the SLAM upload of this flight reuses it
     directory=args.output or Path('results/experiments')/next_run_name(
-        profile_label(args.profile), datetime.now(), [Path('results/experiments'), Path('results/slam')])
+        profile_label(args.profile), datetime.now(), [Path('results/experiments'), Path('results/mapping')])
     directory.mkdir(parents=True,exist_ok=False)
     metadata=vars(args).copy(); metadata['output']=str(directory)
     metadata.update(mission_id=mission_id,started_unix_ns=time.time_ns(),schema_version=1,

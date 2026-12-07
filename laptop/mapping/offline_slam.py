@@ -19,7 +19,8 @@ from scipy.optimize import least_squares
 from scipy.sparse import lil_matrix
 from scipy.spatial import cKDTree
 
-from align_experiment import align
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
+from align_experiment import align  # noqa: E402
 
 
 def wrap(angle):

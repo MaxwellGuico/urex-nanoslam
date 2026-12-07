@@ -1,4 +1,4 @@
-"""Tests for laptop/nanoslam_receive.py.
+"""Tests for laptop/mapping/nanoslam_receive.py.
 
 The packets are produced by a small C program compiled against the firmware's
 main/slam_upload.h, so a layout change on either side fails here."""

@@ -14,9 +14,9 @@ constraints (wire format: main/slam_upload.h). This script
   5. draws overview.png (raw vs optimised trajectory, points, constraints).
 
 Usage:
-  python3 laptop/nanoslam_receive.py                 # listen on UDP 5008
-  python3 laptop/nanoslam_receive.py --once          # stop after one run
-  python3 laptop/nanoslam_receive.py --replay results/slam/<run>/packets.bin
+  python3 laptop/mapping/nanoslam_receive.py                 # listen on UDP 5008
+  python3 laptop/mapping/nanoslam_receive.py --once          # stop after one run
+  python3 laptop/mapping/nanoslam_receive.py --replay results/mapping/<run>/packets.bin
 """
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
 import make_occupancy_grid  # noqa: E402
 from run_naming import name_for_upload, profile_label  # noqa: E402
 
@@ -492,7 +493,7 @@ def rebuild_run(run_dir: Path, *, resolution: float = .05, preview: bool = True)
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--port', type=int, default=5008, help='CONFIG_NANOSLAM_UPLOAD_PORT (default 5008)')
-    ap.add_argument('--output', type=Path, default=Path('results/slam'), help='Parent directory for runs')
+    ap.add_argument('--output', type=Path, default=Path('results/mapping'), help='Parent directory for runs')
     ap.add_argument('--experiments', type=Path, default=Path('results/experiments'),
                     help='Experiment recordings; an upload is named after its flight\'s recording')
     ap.add_argument('--resolution', type=float, default=.05, help='Map metres/cell')
