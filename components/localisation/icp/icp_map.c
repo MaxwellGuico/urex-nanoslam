@@ -12,6 +12,10 @@
 #define ICP_MIN_COND    1e-3f
 
 static const loc_map_t *s_map;
+static int16_t match[LOC_MAX_POINTS];
+static float err[LOC_MAX_POINTS], abserr[LOC_MAX_POINTS];
+
+size_t icp_static_bytes(void) { return sizeof match + sizeof err + sizeof abserr; }
 
 void icp_bind(const loc_map_t *map) { s_map = map; }
 
@@ -53,8 +57,6 @@ static float quantile(float *v, int m, float q) {
 
 void icp_localise(const loc_pt_t *body, int n, loc_pose_t guess, loc_result_t *out) {
     if (n < LOC_MIN_POINTS) { out->status = LOC_ST_TOO_FEW_POINTS; return; }
-    static int16_t match[LOC_MAX_POINTS];
-    static float err[LOC_MAX_POINTS], abserr[LOC_MAX_POINTS];
     loc_pose_t pose = guess;
     float H[3][3] = {{0}};
     bool converged = false, have_h = false;

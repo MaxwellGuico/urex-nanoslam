@@ -260,3 +260,25 @@ def test_prepared_profiles_isolate_flight_and_sensor_workloads(tmp_path,stage,pr
         assert f'CONFIG_TOF_RATE_HZ={selected.split("_")[1]}' in lines
     assert config.stat().st_mode & 0o777 == 0o600
     assert (tmp_path/'sdkconfig').read_text()==original
+
+
+@pytest.mark.parametrize('method', ['ndt', 'icp', 'mcl', 'amcl'])
+def test_prepare_loc_applies_method_fragment(tmp_path, method):
+    script=copy_prepare(tmp_path); write_secrets(tmp_path)
+    (tmp_path/'config').mkdir(exist_ok=True)
+    fragment=(ROOT/f'config/sdkconfig.{method}').read_text()
+    (tmp_path/f'config/sdkconfig.{method}').write_text(fragment)
+    subprocess.run([sys.executable,str(script),'--stage','rectangle','--profile','8x8_15','--loc',method],
+                   check=True,capture_output=True)
+    lines=(tmp_path/f'build-experiments/rectangle-8x8_15-loc-{method}/sdkconfig').read_text().splitlines()
+    for line in fragment.splitlines():
+        if line.strip(): assert line in lines
+    assert 'CONFIG_LOC_ENABLED=y' in lines
+    assert '# CONFIG_NANOSLAM_ENABLED is not set' in lines
+    assert lines.count('CONFIG_WIFI_PASSWORD="test-pass"')==1
+
+def test_prepare_loc_rejects_slam_and_no_tof(tmp_path):
+    script=copy_prepare(tmp_path); write_secrets(tmp_path)
+    for extra in (['--profile','8x8_15','--slam'],['--profile','off']):
+        r=subprocess.run([sys.executable,str(script),'--stage','rectangle','--loc','ndt',*extra],capture_output=True,text=True)
+        assert r.returncode!=0

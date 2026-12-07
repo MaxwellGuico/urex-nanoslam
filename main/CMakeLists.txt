@@ -1,3 +1,15 @@
+# Localisation builds embed the map blob named by CONFIG_LOC_MAP_FILE (from
+# maps/) under a fixed symbol name: _binary_loc_map_bin_start/_end.
+set(LOC_EMBED "")
+if(CONFIG_LOC_ENABLED)
+    set(LOC_MAP_SRC "${CMAKE_CURRENT_LIST_DIR}/../maps/${CONFIG_LOC_MAP_FILE}")
+    if(NOT EXISTS "${LOC_MAP_SRC}")
+        message(FATAL_ERROR "Localisation map ${LOC_MAP_SRC} not found: run laptop/localisation/export_map.py")
+    endif()
+    configure_file("${LOC_MAP_SRC}" "${CMAKE_CURRENT_BINARY_DIR}/loc_map.bin" COPYONLY)
+    set(LOC_EMBED "${CMAKE_CURRENT_BINARY_DIR}/loc_map.bin")
+endif()
+
 idf_component_register(
     SRCS
         "main.c"
@@ -12,6 +24,8 @@ idf_component_register(
         "at_detect.c"
         "wifi_task.c"
         "odom.c"
+        "scan_source.c"
+        "loc_task.c"
     INCLUDE_DIRS "."
     REQUIRES
         mavlink
@@ -30,6 +44,8 @@ idf_component_register(
         esp_event
         lwip
         nanoslam
+        localisation
+    EMBED_FILES ${LOC_EMBED}
 )
 
 # Suppress -Waddress-of-packed-member from MAVLink and VL53L5CX generated headers

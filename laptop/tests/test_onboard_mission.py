@@ -163,3 +163,36 @@ int main(int argc,char **argv) {
         str(ROOT/'main/experiment_plan.c'),'-lm','-o',str(binary)],check=True)
     for scenario in range(13):
         subprocess.run([str(binary),str(scenario)],check=True)
+
+
+def test_square_laps_waypoints(tmp_path):
+    """Mode 4: the centred square flown 4 times (16 corners), takeoff first and
+    landing last; firmware and laptop preview agree."""
+    from experiment_protocol import mission_waypoints, MODE_CODES
+    harness = tmp_path / 'h.c'
+    harness.write_text(r'''
+#include <stdio.h>
+#include "experiment_plan.h"
+int main(void) {
+    unsigned n = experiment_waypoint_count(4);
+    printf("%u\n", n);
+    for (unsigned i = 0; i < n; i++) {
+        experiment_xy_t p = experiment_waypoint(4, i, 2.0f, 2.0f);
+        printf("%.3f %.3f\n", p.x, p.y);
+    }
+    return 0;
+}
+''')
+    exe = tmp_path / 'h'
+    subprocess.run(['cc', '-I', str(ROOT / 'main'), str(harness), str(ROOT / 'main/experiment_plan.c'),
+                    '-lm', '-o', str(exe)], check=True)
+    lines = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split('\n')
+    n = int(lines[0])
+    fw = [tuple(map(float, l.split())) for l in lines[1:1 + n]]
+    assert n == 18
+    assert fw[0] == (0, 0) and fw[-1] == (0, 0)
+    corners = fw[1:17]
+    assert corners[:4] == [(0, -1), (2, -1), (2, 1), (0, 1)]
+    assert corners == corners[:4] * 4
+    assert MODE_CODES['square-laps'] == 4
+    assert [tuple(map(float, p)) for p in mission_waypoints('square-laps', 2, 2)] == fw

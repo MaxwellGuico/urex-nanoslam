@@ -78,7 +78,8 @@ def draw_plan(path: Path, waypoints, args) -> None:
 
 def main(argv=None):
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--mode',choices=['manual','takeoff-land','rectangle'],default='manual')
+    ap.add_argument('--mode',choices=['manual','takeoff-land','rectangle','square-laps'],default='manual',
+                    help='square-laps: localisation test, the centred square (--width x --length) flown 4 times')
     ap.add_argument('--execute',action='store_true',help='Send the selected autonomous mission command')
     ap.add_argument('--profile',choices=['off','8x8_15','4x4_30','4x4_60'],default='8x8_15',help='Expected sensor profile (off for baseline flight); rejects mismatched firmware')
     ap.add_argument('--record-tof',action='store_true',help='Save every received native ToF frame')
@@ -94,7 +95,7 @@ def main(argv=None):
     ap.add_argument('--drone-id',type=int,default=0)
     ap.add_argument('--source',help='Optional ESP32 IPv4 filter; otherwise learn from telemetry')
     ap.add_argument('--duration',type=float,help='Manual recording seconds; otherwise until Ctrl+C')
-    ap.add_argument('--timeout',type=float,default=180.,help='Autonomous mission timeout in seconds')
+    ap.add_argument('--timeout',type=float,help='Autonomous mission timeout in seconds (default 180; 300 for square-laps)')
     ap.add_argument('--preflight-timeout',type=float,default=30.)
     ap.add_argument('--telem-port',type=int,default=5005)
     ap.add_argument('--tof-port',type=int,default=5007)
@@ -103,6 +104,7 @@ def main(argv=None):
     args=ap.parse_args(argv)
     if args.duration is not None and (args.duration<=0 or args.mode!='manual'):
         ap.error('--duration must be positive and is only for manual recording')
+    if args.timeout is None: args.timeout=300. if args.mode=='square-laps' else 180.
     if args.timeout<=0 or args.preflight_timeout<=0: ap.error('timeouts must be positive')
     if args.profile=='off' and args.record_tof:
         ap.error('--record-tof requires an active ToF profile')
@@ -116,9 +118,11 @@ def main(argv=None):
     if args.mode!='manual' and not args.execute:
         path=(f'width={args.width} m east-west, length={args.length} m north; takeoff at '
               f'{"the middle of the bottom edge" if args.start=="bottom-centre" else "the SW corner"}; '
-              if args.mode=='rectangle' else '')
+              if args.mode=='rectangle' else
+              f'square {args.length} m north x {args.width} m east from the middle of its bottom edge, 4 laps; '
+              if args.mode=='square-laps' else '')
         sequence=('3 s stationary at each corner; return to takeoff (0,0), then LAND.'
-                  if args.mode=='rectangle' else 'settle, hold 3 s, then LAND.')
+                  if args.mode in ('rectangle','square-laps') else 'settle, hold 3 s, then LAND.')
         waypoints=mission_waypoints(mission_mode,args.width,args.length)
         if len(waypoints)>1:
             print('Waypoints (north, east) m from takeoff: '+' -> '.join(f'({n:+.2f}, {e:+.2f})' for n,e in waypoints))

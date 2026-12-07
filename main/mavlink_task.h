@@ -77,6 +77,11 @@ typedef struct {
 // Init & task entry
 // ---------------------------------------------------------------------------
 
+// Send any packed MAVLink message to PX4 (thread-safe: one UART write per
+// message). Used by the localisation task for VISION_POSITION_ESTIMATE.
+typedef struct __mavlink_message mavlink_message_t;
+void mavlink_send_message(const mavlink_message_t *msg);
+
 // Call once before starting the task
 void mavlink_task_init(void);
 

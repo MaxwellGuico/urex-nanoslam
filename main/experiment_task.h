@@ -8,6 +8,7 @@
 /* Rectangle whose takeoff point is the middle of its bottom (south) edge,
  * flown clockwise: W to the SW corner, N, E, S, then W back to takeoff. */
 #define EXPERIMENT_RECTANGLE_CENTRED 3
+#define EXPERIMENT_SQUARE_LAPS_MODE 4
 /* Phase is included in telemetry, and every phase transition is recorded by host. */
 typedef enum {
     EXP_IDLE, EXP_PRESTREAM, EXP_OFFBOARD, EXP_ARM, EXP_TAKEOFF,

@@ -44,7 +44,7 @@ experiment_status_t experiment_status(void)
 bool experiment_submit(const experiment_request_t *r)
 {
 #if CONFIG_EXPERIMENT_MISSION_ENABLED && !CONFIG_BENCH_MODE
-    if (!r->id || (r->mode!=1 && r->mode!=2 && r->mode!=3) ||
+    if (!r->id || (r->mode<1 || r->mode>4) ||
         !isfinite(r->width)|| !isfinite(r->length)|| !isfinite(r->altitude)|| !isfinite(r->speed)||
         r->width<0.2f || r->width>10 || r->length<0.2f || r->length>10 ||
         r->altitude<0.3f || r->altitude>2 || r->speed<0.05f || r->speed>0.5f) return false;

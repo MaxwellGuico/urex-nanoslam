@@ -49,5 +49,8 @@ loc_method_t loc_method(void);
 const char *loc_method_name(loc_method_t method);
 const char *loc_status_name(loc_status_t status);
 
+/* Bytes of static (.bss) working memory used by all matchers (internal RAM). */
+size_t loc_static_bytes(void);
+
 /* MCL internals, exposed for tests and logging */
 int loc_mcl_particle_count(void);

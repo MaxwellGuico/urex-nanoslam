@@ -309,7 +309,7 @@ menu "Drone Configuration"
 
     config NANOSLAM_SENSOR_OFFSET_MM
         int "ToF lens distance from the drone centre (mm)"
-        depends on NANOSLAM_ENABLED
+        depends on NANOSLAM_ENABLED || LOC_ENABLED
         range 0 200
         default 37
         help

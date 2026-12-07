@@ -22,6 +22,8 @@ void mcl_bind(const loc_map_t *map, bool adaptive);
 void mcl_reset(loc_pose_t start, float spread_xy, float spread_yaw, uint32_t seed);
 void mcl_localise(const loc_pt_t *body, int n, loc_pose_t odom_delta, loc_result_t *out);
 int  mcl_particle_count(void);
+size_t icp_static_bytes(void);
+size_t mcl_static_bytes(void);
 
 /* Solve A x = b for symmetric 3x3 A (double internally). false if singular. */
 bool loc_solve3(const float A[3][3], const float b[3], float x[3]);

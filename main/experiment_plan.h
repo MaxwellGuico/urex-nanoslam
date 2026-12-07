@@ -2,6 +2,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 typedef struct { float x, y; } experiment_xy_t;
+/* Mode 4 (localisation test): laps of mode 3's centred square, hovering at
+ * every corner. */
+#define EXPERIMENT_SQUARE_LAPS 4
 /* Home + N length + E width + S length + W width back to home. */
 experiment_xy_t experiment_corner(unsigned corner, float length, float width);
 /* Waypoints of a mission, x forward / y right of the nose at takeoff. Waypoint 0 is

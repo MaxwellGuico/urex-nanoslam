@@ -386,6 +386,12 @@ static void test_ev_yaw_wrap(void) {
     CHECK(v.covariance[0] == 0.01f && v.covariance[20] == 0.001f);
 }
 
+static void test_static_bytes_reported(void) {
+    /* particles (2 x 400 x 16 B) alone are 12.8 KB */
+    CHECK(loc_static_bytes() >= 12800);
+    CHECK(loc_static_bytes() < 64 * 1024);
+}
+
 int main(void) {
     load_vectors();
     load_map(LOC_MAP_NDT, "run11_ndt.bin");
@@ -407,6 +413,7 @@ int main(void) {
     RUN(test_odom_delta_in_body_frame);
     RUN(test_ev_cov_layout);
     RUN(test_ev_yaw_wrap);
+    RUN(test_static_bytes_reported);
     RUN(test_blob_ok);
     RUN(test_blob_bad_crc);
     RUN(test_blob_wrong_method);

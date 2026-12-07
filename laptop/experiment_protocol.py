@@ -66,7 +66,8 @@ def decode_native(data: bytes) -> NativeFrame | None:
 
 # Firmware mission codes (main/experiment_task.h). 'rectangle-centred' takes
 # off at the middle of the bottom (south) edge and needs firmware with mode 3.
-MODE_CODES={'takeoff-land':1,'rectangle':2,'rectangle-centred':3}
+MODE_CODES={'takeoff-land':1,'rectangle':2,'rectangle-centred':3,'square-laps':4}
+SQUARE_LAPS=4  # EXPERIMENT_SQUARE_LAPS in main/experiment_plan.h
 
 def mission_waypoints(mode: str, width=1., length=1.):
     """(forward, right) waypoints relative to the drone's nose at takeoff, as
@@ -77,6 +78,9 @@ def mission_waypoints(mode: str, width=1., length=1.):
     if mode=='rectangle-centred':
         h=width/2
         return [(0,0),(0,-h),(length,-h),(length,h),(0,h),(0,0)]
+    if mode=='square-laps':
+        h=width/2
+        return [(0,0)]+[(0,-h),(length,-h),(length,h),(0,h)]*SQUARE_LAPS+[(0,0)]
     return [(0,0)]
 
 def build_experiment(mission_id: int, mode: str, width=1., length=1., altitude=.5, speed=.3):

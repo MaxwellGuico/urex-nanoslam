@@ -32,4 +32,49 @@ menu "Localisation"
         depends on LOC_ENABLED
         default "run11_ndt.bin"
 
+    config LOC_START_X_MM
+        int "Start box in the map: north (mm)"
+        depends on LOC_ENABLED
+        range -20000 20000
+        default -58
+        help
+          Where the drone sits before takeoff, in the map frame (PX4 NED of the
+          mapping run). Default: run 11's first pose. Starting point of the
+          ground init search (+-0.2 m, +-10 deg).
+
+    config LOC_START_Y_MM
+        int "Start box in the map: east (mm)"
+        depends on LOC_ENABLED
+        range -20000 20000
+        default -249
+
+    config LOC_START_YAW_CDEG
+        int "Start heading in the map (centidegrees, clockwise from north)"
+        depends on LOC_ENABLED
+        range -18000 18000
+        default 386
+
+    config LOC_UPLOAD_PORT
+        int "Laptop UDP port for the post-flight localisation log"
+        depends on LOC_ENABLED
+        range 1 65535
+        default 5009
+        help
+          After disarming, the per-scan log goes to HOST_IPV4_ADDR on this port;
+          laptop/localisation/loc_receive.py listens there.
+
+    config LOC_UPLOAD_REPEATS
+        int "Times the whole log is sent (UDP has no retransmission)"
+        depends on LOC_ENABLED
+        range 1 10
+        default 3
+
+    config LOC_LOG_MAX_RECORDS
+        int "Scans kept in the PSRAM log (820 bytes each)"
+        depends on LOC_ENABLED
+        range 100 6000
+        default 1500
+        help
+          At ~2.3 scans/s, 1500 records is about 11 minutes.
+
 endmenu

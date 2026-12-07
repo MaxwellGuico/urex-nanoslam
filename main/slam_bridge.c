@@ -29,6 +29,7 @@
 
 #include "mavlink_task.h"
 #include "scan.h"
+#include "scan_source.h"
 #include "slam.h"
 #include "slam_graph.h"
 #include "slam_upload.h"
@@ -186,54 +187,6 @@ size_t slam_bridge_get_pose_count(void) { return slam_graph_pose_count(); }
 bool slam_bridge_is_optimizing(void) { return s_opt_running; }
 
 /* ---------------------------------------------------------------------------
- * Scan acquisition: SCAN_NUM_FRAMES ring snapshots over SCAN_TIME_MS
- * --------------------------------------------------------------------------- */
-static void scan_acquire(scan_t *scan) {
-    drone_state_t st0 = mavlink_get_state();
-    float x0 = st0.slam_x, y0 = st0.slam_y, yaw0 = st0.heading;
-
-    /* Per-scan drop counts, in columns (8 per sensor frame) */
-    int n_stale = 0, n_spin = 0, n_rows = 0;
-
-    TickType_t prev_wake = xTaskGetTickCount();
-    for (int i = 0; i < SCAN_NUM_FRAMES; i++) {
-        drone_state_t st = mavlink_get_state();
-        scan->frames[i].dx = st.slam_x - x0;
-        scan->frames[i].dy = st.slam_y - y0;
-        scan->frames[i].dyaw = st.heading - yaw0;
-
-        tof_scan_t raw = tof_get_scan();
-        uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-        for (int dir = 0; dir < SCAN_NUM_DIRS; dir++) {
-            const tof_frame_t *frame = &raw.frame[dir];
-            if (!raw.sensor_ok[dir] || !frame->valid) {
-                scan_invalidate_dists(scan->frames[i].dists[dir]);
-                continue;
-            }
-            /* The frame was measured before this pose sample; an old frame
-             * would land in the wrong place. */
-            uint32_t age_ms = now_ms - frame->timestamp_ms;
-            if (age_ms > SCAN_MAX_FRAME_AGE_MS) {
-                scan_invalidate_dists(scan->frames[i].dists[dir]);
-                n_stale += TOF_NATIVE_SIDE;
-                continue;
-            }
-            if (fabsf(st.yawspeed) * (float)age_ms / 1000.0f > SCAN_MAX_YAW_ERR_RAD) {
-                scan_invalidate_dists(scan->frames[i].dists[dir]);
-                n_spin += TOF_NATIVE_SIDE;
-                continue;
-            }
-            n_rows += scan_reduce_frame(frame->distance_mm, frame->target_status,
-                                        TOF_NATIVE_SIDE, scan->frames[i].dists[dir]);
-        }
-        vTaskDelayUntil(&prev_wake, pdMS_TO_TICKS(SCAN_TIME_MS / SCAN_NUM_FRAMES));
-    }
-
-    ESP_LOGI(TAG, "Scan for pose %u: kept %d / stale %d / spin %d / rows %d",
-             (unsigned)scan->pose, scan_count_valid(scan), n_stale, n_spin, n_rows);
-}
-
-/* ---------------------------------------------------------------------------
  * Commit
  * --------------------------------------------------------------------------- */
 
@@ -347,7 +300,7 @@ static bool record_pose(void) {
      * earlier optimisations already corrected. */
     se2_t m = se2_compose(get_corr(), (se2_t){x, y, yaw});
     sc.pose = s_node_idx;
-    scan_acquire(&sc);
+    scan_source_acquire(&sc, NULL);
 
     slam_pose_t p = {m.x, m.y, m.yaw};
     const slam_pose_t odom = {x, y, yaw};

@@ -239,6 +239,13 @@ static void send_message(mavlink_message_t *msg)
     uart_send_buf(buf, len);
 }
 
+void mavlink_send_message(const mavlink_message_t *msg)
+{
+    // uart_write_bytes holds the driver's TX lock for the whole buffer, so
+    // messages from different tasks never interleave.
+    send_message((mavlink_message_t *)msg);
+}
+
 // ---------------------------------------------------------------------------
 // 1 Hz: HEARTBEAT
 // Tells PX4 a companion computer is alive.  Type = onboard controller.

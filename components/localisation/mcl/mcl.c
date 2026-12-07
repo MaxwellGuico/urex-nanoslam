@@ -108,6 +108,8 @@ static int kld_limit(int k) {
 #define KLD_HASH 1024
 static uint32_t s_bins[KLD_HASH];
 
+size_t mcl_static_bytes(void) { return sizeof s_p + sizeof s_tmp + sizeof s_bins + MCL_BEAMS * sizeof(int); }
+
 static bool bin_insert(particle_t p) {   /* true if the bin was new */
     int32_t bx = (int32_t)floorf(p.x / KLD_BIN_XY), by = (int32_t)floorf(p.y / KLD_BIN_XY);
     int32_t bt = (int32_t)floorf((p.yaw + 3.1415927f) / KLD_BIN_YAW);

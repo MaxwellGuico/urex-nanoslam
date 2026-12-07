@@ -42,6 +42,7 @@ void loc_localise(const loc_pt_t *body, int n, loc_pose_t guess, loc_pose_t odom
 
 loc_method_t loc_method(void) { return s_method; }
 int loc_mcl_particle_count(void) { return mcl_particle_count(); }
+size_t loc_static_bytes(void) { return icp_static_bytes() + mcl_static_bytes(); }
 
 const char *loc_method_name(loc_method_t m) {
     switch (m) {

@@ -14,6 +14,10 @@ def main():
     ap.add_argument('--slam',action='store_true',
                     help='Run onboard NanoSLAM (ICP + PGO) and upload the graph to the laptop after landing; '
                          'needs a ToF profile (8x8_15, 4x4_30 or 4x4_60). Receive with laptop/mapping/nanoslam_receive.py')
+    ap.add_argument('--loc',choices=['ndt','icp','mcl','amcl'],
+                    help='Onboard localisation against the map in maps/ (applies config/sdkconfig.<method>); '
+                         'sends VISION_POSITION_ESTIMATE to PX4 and uploads a log after landing to '
+                         'laptop/localisation/loc_receive.py. Needs a ToF profile; not with --slam')
     ap.add_argument('--slam-interval-ms',type=int,
                     help='NanoSLAM pose interval (default 1500). The graph holds 64 poses, so '
                          'flights longer than ~90 s need e.g. 2000')
@@ -27,6 +31,8 @@ def main():
     without_tof=args.profile=='off'
     if without_tof and args.stage in ('manual','record'):
         ap.error('--profile off requires --stage takeoff-land or rectangle')
+    if args.loc and (args.slam or args.profile=='off'):
+        ap.error('--loc needs a ToF profile and cannot be combined with --slam')
     if args.slam and args.profile=='off':
         ap.error('--slam needs a ToF profile (8x8_15, 4x4_30 or 4x4_60)')
     if args.tof_integration_ms is not None:
@@ -47,7 +53,7 @@ def main():
     for line in secrets_file.read_text().splitlines():
         if line.startswith('CONFIG_') and '=' in line:
             key,value=line.split('=',1); secrets[key]=value
-    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-"+args.name if args.name else ""}'
+    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-loc-"+args.loc if args.loc else ""}{"-"+args.name if args.name else ""}'
     directory.mkdir(parents=True,exist_ok=True)
     config=directory/'sdkconfig'
     # Start with the local working hardware/network settings; never print credentials.
@@ -70,12 +76,21 @@ def main():
         settings['CONFIG_VL53L5CX_DISABLE_'+field]='y'
     lines=[line for line in text.splitlines() if not any(line.startswith(k+'=') or line==f'# {k} is not set' for k in settings)]
     lines += [f'# {k} is not set' if v=='n' else f'{k}={v}' for k,v in settings.items()]
+    if args.loc:
+        # Method fragment on top: CONFIG_X=value or '# CONFIG_X is not set' lines
+        fragment={}
+        for line in (ROOT/'config'/f'sdkconfig.{args.loc}').read_text().splitlines():
+            line=line.strip()
+            if line.startswith('CONFIG_') and '=' in line: fragment[line.split('=',1)[0]]=line
+            elif line.startswith('# CONFIG_') and line.endswith(' is not set'): fragment[line[2:-11]]=line
+        lines=[line for line in lines if not any(line.startswith(k+'=') or line==f'# {k} is not set' for k in fragment)]
+        lines += list(fragment.values())
     # Credentials last, so they replace the empty values in the tracked sdkconfig.
     lines=[line for line in lines if not any(line.startswith(k+'=') for k in secrets)]
     lines += [f'{k}={v}' for k,v in secrets.items()]
     config.write_text('\n'.join(lines)+'\n'); os.chmod(config,0o600)
     label='ToF OFF (no obstacle checks)' if without_tof else f'{side}x{side} {hz} Hz'
-    print(f'Prepared {args.stage}, {label}{", NanoSLAM on" if args.slam else ""}: {config}')
+    print(f"Prepared {args.stage}, {label}{', NanoSLAM on' if args.slam else ''}{', localisation '+args.loc if args.loc else ''}: {config}")
     if args.build:
         return subprocess.call([str(ROOT/'scripts/idf_logged.sh'),'-B',str(directory),'-D',f'SDKCONFIG={config}','build'],cwd=ROOT)
     return 0
