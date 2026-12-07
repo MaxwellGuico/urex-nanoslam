@@ -11,6 +11,9 @@
 #include "loc_types.h"
 #include "map_loader.h"
 #include "localise.h"
+#include "loc_gate.h"
+#include "loc_odom.h"
+#include "ev_sender.h"
 
 static int g_failed, g_run;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); g_failed++; return; } } while (0)
@@ -260,6 +263,129 @@ static void test_amcl_particle_count_shrinks(void) {
     CHECK(loc_mcl_particle_count() == 200);
 }
 
+/* --- gate ------------------------------------------------------------------ */
+
+static loc_result_t good_result(loc_pose_t pose) {
+    loc_result_t r;
+    memset(&r, 0, sizeof r);
+    r.pose = pose; r.accept = true; r.status = LOC_ST_OK;
+    r.cov[0][0] = r.cov[1][1] = 0.01f; r.cov[2][2] = 0.001f;
+    return r;
+}
+
+static void test_gate_accepts_and_aligns(void) {
+    loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
+    loc_gate_init(&g, (loc_pose_t){1.0f, 2.0f, 0.0f}, 0);
+    loc_pose_t odom = {0.5f, 0.0f, 0.0f};
+    loc_pose_t guess = loc_gate_guess(&g, odom);
+    CHECK(fabsf(guess.x - 1.5f) < 1e-6f && fabsf(guess.y - 2.0f) < 1e-6f);
+    loc_result_t r = good_result((loc_pose_t){1.6f, 2.05f, 0.02f});
+    CHECK(loc_gate_update(&g, &c, odom, &r, 100000));
+    CHECK(r.accept && g.sending);
+    /* next guess follows the corrected alignment */
+    guess = loc_gate_guess(&g, odom);
+    CHECK(pos_err(guess, r.pose) < 1e-5f && yaw_err(guess, r.pose) < 1e-6f);
+}
+
+static void test_gate_rejects_jump(void) {
+    loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
+    loc_gate_init(&g, ZERO, 0);
+    loc_result_t r = good_result((loc_pose_t){0.35f, 0.0f, 0.0f});     /* 0.35 m > 0.3 m */
+    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 100000));
+    CHECK(!r.accept);
+    r = good_result((loc_pose_t){0.0f, 0.0f, DEG2RAD(11)});           /* 11 deg > 10 deg */
+    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 200000));
+    r = good_result((loc_pose_t){0.0f, 0.0f, DEG2RAD(-179)});         /* across +-pi from 179 deg */
+    loc_gate_init(&g, (loc_pose_t){0, 0, DEG2RAD(179)}, 0);
+    CHECK(loc_gate_update(&g, &c, ZERO, &r, 300000));                 /* only 2 deg */
+    /* the matcher's own rejection is never overridden */
+    r = good_result(ZERO); r.accept = false; r.status = LOC_ST_LOW_OVERLAP;
+    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 400000));
+}
+
+static void test_gate_stops_after_2s(void) {
+    loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
+    loc_gate_init(&g, ZERO, 0);
+    loc_result_t r = good_result(ZERO);
+    CHECK(loc_gate_update(&g, &c, ZERO, &r, 0));
+    for (uint64_t t = 400000; t <= 2000000; t += 400000) {
+        r = good_result(ZERO); r.accept = false;
+        loc_gate_update(&g, &c, ZERO, &r, t);
+        CHECK(g.sending);                     /* not yet 2 s */
+    }
+    r = good_result(ZERO); r.accept = false;
+    loc_gate_update(&g, &c, ZERO, &r, 2400000);
+    CHECK(!g.sending);
+}
+
+static void test_gate_resumes(void) {
+    loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
+    loc_gate_init(&g, ZERO, 0);
+    loc_result_t r = good_result(ZERO); r.accept = false;
+    loc_gate_update(&g, &c, ZERO, &r, 3000000);
+    CHECK(!g.sending);
+    /* the first good match after a loss re-aligns but is not sent; the second is */
+    r = good_result((loc_pose_t){0.1f, 0, 0});
+    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 3400000));
+    CHECK(r.accept);                          /* logged as accepted, just not sent */
+    r = good_result((loc_pose_t){0.1f, 0, 0});
+    CHECK(loc_gate_update(&g, &c, ZERO, &r, 3800000));
+    CHECK(g.sending);
+}
+
+static void test_gate_never_sends_before_first_match(void) {
+    loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
+    loc_gate_init(&g, ZERO, 0);
+    CHECK(!g.sending);
+}
+
+/* --- odometry ---------------------------------------------------------------- */
+
+static void test_align_ignores_odom_reset(void) {
+    /* Odometry integrates EKF2 velocity, so a PX4 position reset (a jump in
+     * LOCAL_POSITION_NED x/y with unchanged velocity) never enters it. */
+    loc_odom_t o; loc_odom_init(&o);
+    for (int k = 0; k <= 10; k++) loc_odom_update(&o, 0.5f, 0.0f, 0.0f, (uint64_t)k * 100000);
+    CHECK(fabsf(o.pose.x - 0.5f) < 1e-4f && fabsf(o.pose.y) < 1e-6f);
+    /* 2 s gap (telemetry stalled): not integrated */
+    loc_odom_update(&o, 0.5f, 0.0f, 0.0f, 3000000);
+    CHECK(fabsf(o.pose.x - 0.5f) < 1e-4f);
+    loc_odom_update(&o, 0.0f, 1.0f, 0.3f, 3100000);
+    CHECK(fabsf(o.pose.y - 0.05f) < 1e-4f && fabsf(o.pose.yaw - 0.3f) < 1e-6f);
+}
+
+static void test_odom_delta_in_body_frame(void) {
+    loc_pose_t a = {1.0f, 1.0f, DEG2RAD(90)}, b = {1.0f, 1.5f, DEG2RAD(100)};
+    loc_pose_t d = loc_odom_delta(a, b);
+    /* facing east (+y), moving +y is forward */
+    CHECK(fabsf(d.x - 0.5f) < 1e-5f && fabsf(d.y) < 1e-5f && fabsf(d.yaw - DEG2RAD(10)) < 1e-5f);
+}
+
+/* --- VISION_POSITION_ESTIMATE ---------------------------------------------- */
+
+static void test_ev_cov_layout(void) {
+    float cov[3][3] = {{0.01f, 0.002f, 0.0003f}, {0.002f, 0.02f, 0.0004f}, {0.0003f, 0.0004f, 0.005f}};
+    float out[21];
+    ev_covariance(cov, out);
+    CHECK(out[0] == 0.01f && out[1] == 0.002f && out[5] == 0.0003f);
+    CHECK(out[6] == 0.02f && out[10] == 0.0004f && out[20] == 0.005f);
+    CHECK(out[11] >= 1e3f && out[15] >= 1e3f && out[18] >= 1e3f);   /* z, roll, pitch: not measured */
+    CHECK(out[2] == 0 && out[12] == 0 && out[19] == 0);
+}
+
+static void test_ev_yaw_wrap(void) {
+    mavlink_message_t msg;
+    float cov[3][3] = {{0.01f, 0, 0}, {0, 0.01f, 0}, {0, 0, 0.001f}};
+    ev_pack(&msg, 1, 190, 123456789ull, (loc_pose_t){1.0f, 2.0f, 3.5f}, cov, -0.4f, 0.01f, -0.02f);
+    CHECK(msg.msgid == MAVLINK_MSG_ID_VISION_POSITION_ESTIMATE);
+    mavlink_vision_position_estimate_t v;
+    mavlink_msg_vision_position_estimate_decode(&msg, &v);
+    CHECK(v.usec == 123456789ull && v.x == 1.0f && v.y == 2.0f && v.z == -0.4f);
+    CHECK(fabsf(v.yaw - (3.5f - 2.0f * 3.14159265f)) < 1e-5f);
+    CHECK(v.roll == 0.01f && v.pitch == -0.02f && v.reset_counter == 0);
+    CHECK(v.covariance[0] == 0.01f && v.covariance[20] == 0.001f);
+}
+
 int main(void) {
     load_vectors();
     load_map(LOC_MAP_NDT, "run11_ndt.bin");
@@ -272,6 +398,15 @@ int main(void) {
     RUN(test_ndt_yaw_wrap);
     RUN(test_mcl_converges);
     RUN(test_amcl_particle_count_shrinks);
+    RUN(test_gate_accepts_and_aligns);
+    RUN(test_gate_rejects_jump);
+    RUN(test_gate_stops_after_2s);
+    RUN(test_gate_resumes);
+    RUN(test_gate_never_sends_before_first_match);
+    RUN(test_align_ignores_odom_reset);
+    RUN(test_odom_delta_in_body_frame);
+    RUN(test_ev_cov_layout);
+    RUN(test_ev_yaw_wrap);
     RUN(test_blob_ok);
     RUN(test_blob_bad_crc);
     RUN(test_blob_wrong_method);
