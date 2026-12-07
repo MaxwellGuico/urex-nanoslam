@@ -1,3 +1,30 @@
 # Onboard scan-to-map localisation (NDT, ICP, MCL, AMCL). Hardware-free, like
 # components/nanoslam; the task glue lives in main/loc_task.c.
-idf_component_register()
+set(LOC_SOURCES map_loader.c)
+set(LOC_INCLUDES ".")
+
+if(COMMAND idf_component_register)
+    idf_component_register(SRCS ${LOC_SOURCES}
+                           INCLUDE_DIRS ${LOC_INCLUDES})
+else()
+    # Host build for unit tests:
+    #   cmake -S components/localisation -B /tmp/loc-build
+    #   cmake --build /tmp/loc-build && ctest --test-dir /tmp/loc-build --output-on-failure
+    cmake_minimum_required(VERSION 3.16)
+    project(localisation C)
+
+    add_library(localisation STATIC ${LOC_SOURCES})
+    target_include_directories(localisation PUBLIC ${LOC_INCLUDES})
+    target_compile_features(localisation PUBLIC c_std_11)
+    target_compile_options(localisation PRIVATE -Wall -Wextra)
+    target_link_libraries(localisation PUBLIC m)
+
+    enable_testing()
+    add_executable(loc_tests tests/test_localisation.c)
+    target_link_libraries(loc_tests PRIVATE localisation)
+    target_compile_options(loc_tests PRIVATE -Wall -Wextra)
+    target_compile_definitions(loc_tests PRIVATE
+        LOC_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/../../maps"
+        LOC_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    add_test(NAME loc_tests COMMAND loc_tests)
+endif()

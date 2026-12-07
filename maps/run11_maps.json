@@ -1,0 +1,45 @@
+{
+  "source": "results/mapping/8x8_15hz_run11_20261113_174842/slam_result.npz",
+  "points": 2178,
+  "frame": "PX4 NED (x north, y east)",
+  "ndt": {
+    "file": "run11_ndt.bin",
+    "bytes": 8360,
+    "grid": [
+      20,
+      16
+    ],
+    "res": 0.5,
+    "items": 288
+  },
+  "icp": {
+    "file": "run11_icp.bin",
+    "bytes": 39300,
+    "grid": [
+      38,
+      29
+    ],
+    "res": 0.25,
+    "items": 2178
+  },
+  "field": {
+    "file": "run11_field.bin",
+    "bytes": 7640,
+    "grid": [
+      100,
+      76
+    ],
+    "res": 0.10000000149011612,
+    "items": 0
+  },
+  "field5": {
+    "file": "run11_field5.bin",
+    "bytes": 30089,
+    "grid": [
+      199,
+      151
+    ],
+    "res": 0.05000000074505806,
+    "items": 0
+  }
+}
