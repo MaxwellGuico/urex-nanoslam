@@ -52,9 +52,7 @@ class Run:
         self.last_rx = time.monotonic()
 
     def feed(self, data: bytes, hdr: dict) -> None:
-        self.packets.append(data)
-        self.last_rx = time.monotonic()
-        self.total = hdr['total']
+        # Parse first: a malformed packet raises before anything is stored
         if hdr['type'] == lp.PKT_SUMMARY:
             self.summary = lp.parse_summary(data)
         elif hdr['type'] == lp.PKT_RECORD:
@@ -62,6 +60,9 @@ class Run:
             self.records.setdefault(seq, (rec, frames))
         elif hdr['type'] == lp.PKT_END:
             (self.end_count,) = lp.END.unpack_from(data, lp.HEADER.size)
+        self.packets.append(data)
+        self.last_rx = time.monotonic()
+        self.total = hdr['total']
 
     @property
     def expected(self) -> int | None:
@@ -218,7 +219,10 @@ class Collector:
         hdr = lp.parse_header(data)
         if hdr is None or hdr['run_id'] in self.written:
             return
-        self.runs.setdefault(hdr['run_id'], Run(hdr['run_id'])).feed(data, hdr)
+        try:
+            self.runs.setdefault(hdr['run_id'], Run(hdr['run_id'])).feed(data, hdr)
+        except (struct.error, UnicodeDecodeError, ValueError, IndexError) as exc:
+            print(f'ignored a malformed {len(data)}-byte packet: {exc}')
 
     def poll_idle(self, force=False) -> list[Path]:
         out = []

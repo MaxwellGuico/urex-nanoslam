@@ -29,14 +29,14 @@ void scan_source_acquire(scan_t *scan, scan_source_info_t *info) {
     if (info) {
         info->first = (scan_source_sample_t){ .t_us = (uint64_t)esp_timer_get_time(), .x = st0.slam_x,
                                               .y = st0.slam_y, .heading = st0.heading, .vn = st0.vx,
-                                              .ve = st0.vy, .z = st0.z, .roll = st0.roll, .pitch = st0.pitch };
+                                              .ve = st0.vy, .yawspeed = st0.yawspeed, .z = st0.z, .roll = st0.roll, .pitch = st0.pitch };
     }
     for (int i = 0; i < SCAN_NUM_FRAMES; i++) {
         drone_state_t st = mavlink_get_state();
         if (info) {
             info->samples[i] = (scan_source_sample_t){ .t_us = (uint64_t)esp_timer_get_time(), .x = st.slam_x,
                                                        .y = st.slam_y, .heading = st.heading, .vn = st.vx,
-                                                       .ve = st.vy, .z = st.z, .roll = st.roll, .pitch = st.pitch };
+                                                       .ve = st.vy, .yawspeed = st.yawspeed, .z = st.z, .roll = st.roll, .pitch = st.pitch };
         }
         scan->frames[i].dx = st.slam_x - x0;
         scan->frames[i].dy = st.slam_y - y0;

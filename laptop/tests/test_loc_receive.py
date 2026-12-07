@@ -92,3 +92,16 @@ def test_hover_detection_and_ground_truth_template(tmp_path):
     assert list(gt[0].keys())[:4] == ['t', 'x', 'y', 'yaw']
     assert len(gt) == 3 and gt[1]['x'] == ''
     assert abs(float(gt[1]['t']) - 1.4) < 1e-6     # mid of 1.2 .. 1.6 s
+
+
+def test_malformed_datagrams_do_not_crash(tmp_path):
+    """A stray or truncated packet on the port must not stop the receiver and lose the flight."""
+    col = rx.Collector(tmp_path)
+    pk = make_upload()
+    col.feed(pk[2][:30])                                   # truncated record
+    col.feed(lp.pack_header(lp.PKT_SUMMARY, RUN, 0, 8))    # summary header with no body
+    col.feed(b'\xff' * 3)
+    for p in pk:
+        col.feed(p)
+    [out] = col.poll_idle(force=True)
+    assert json.loads((out / 'summary.json').read_text())['complete']

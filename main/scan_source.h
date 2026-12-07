@@ -11,6 +11,7 @@ typedef struct {
     uint64_t t_us;          /* ESP time of the sample */
     float x, y, heading;    /* jump-free PX4 odometry (slam_x/y), heading rad cw from north */
     float vn, ve;           /* EKF2 velocity NED, m/s */
+    float yawspeed;         /* body yaw rate, rad/s */
     float z, roll, pitch;
 } scan_source_sample_t;
 

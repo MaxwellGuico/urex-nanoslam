@@ -314,7 +314,7 @@ void loc_task(void *arg) {
         scan_source_acquire(&scan, &info);
         for (int i = 0; i < SCAN_NUM_FRAMES; i++)
             loc_odom_update(&s_odom, info.samples[i].vn, info.samples[i].ve, info.samples[i].heading,
-                            info.samples[i].t_us);
+                            info.samples[i].yawspeed, info.samples[i].t_us);
         const scan_source_sample_t *last = &info.samples[SCAN_NUM_FRAMES - 1];
         loc_pose_t odom = s_odom.pose;
         int n = body_points(&scan, &info, body);
@@ -334,11 +334,11 @@ void loc_task(void *arg) {
                 s_init_ok = true;
                 s_init_pose = best;
                 s_init_score = score;
-                loc_gate_init(&s_gate, loc_compose(best, loc_inverse(odom)), last->t_us);
+                loc_gate_init(&s_gate, loc_compose(best, loc_inverse(odom)), last->t_us, true);
                 ESP_LOGI(TAG, "init ok: map (%.3f, %.3f, %.1f deg) score %.2f, %d points",
                          (double)best.x, (double)best.y, (double)(best.yaw * 180.0f / LOC_PI), (double)score, n);
             } else {
-                loc_gate_init(&s_gate, loc_compose(prior, loc_inverse(odom)), last->t_us);
+                loc_gate_init(&s_gate, loc_compose(prior, loc_inverse(odom)), last->t_us, false);
                 ESP_LOGW(TAG, "init: no match around the start box yet (%d points)", n);
             }
             memset(&r, 0, sizeof r);
@@ -350,7 +350,7 @@ void loc_task(void *arg) {
             rec.flags |= LOC_REC_INIT;
         } else {
             if (!s_init_ok && st.armed && s_gate.accepted == 0 && s_gate.rejected == 0)
-                loc_gate_init(&s_gate, loc_compose(start_pose(), loc_inverse(odom)), last->t_us);
+                loc_gate_init(&s_gate, loc_compose(start_pose(), loc_inverse(odom)), last->t_us, false);
             loc_pose_t guess = loc_gate_guess(&s_gate, odom);
             rec.guess[0] = guess.x; rec.guess[1] = guess.y; rec.guess[2] = guess.yaw;
             loc_localise(body, n, guess, delta, &r);

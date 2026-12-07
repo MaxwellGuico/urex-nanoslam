@@ -73,8 +73,11 @@ still goes in the table.
 ## Fused flights (EKF2_EV_CTRL = 9), 2 per method
 
 1. Load `qgc-params/urex-drone-ev-on.params` in QGC (only `EKF2_EV*` change). Reboot PX4.
+   Vision noise floors stay at PX4's 0.1 m / 0.1 rad for now.
 2. Power on in the start box. The ESP sends poses before arming once `init ok` is printed, so
    EKF2 takes the map frame on the ground (QGC local position jumps to about (−0.06, −0.25)).
+   **Go/no-go before arming:** the monitor shows `accept sent` on recent scans. If it shows
+   only rejects, don't take off: EKF2 is on flow alone.
 3. Fly as above, fill `ground_truth.csv`, and add the run to `runs.csv` with `ev` = `on`.
 4. **EKF2_EV_DELAY.** Poses carry the scan time on the ESP clock, which PX4 converts through
    TIMESYNC. In the PX4 log, `vehicle_visual_odometry.timestamp − timestamp_sample` should

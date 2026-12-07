@@ -275,7 +275,7 @@ static loc_result_t good_result(loc_pose_t pose) {
 
 static void test_gate_accepts_and_aligns(void) {
     loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
-    loc_gate_init(&g, (loc_pose_t){1.0f, 2.0f, 0.0f}, 0);
+    loc_gate_init(&g, (loc_pose_t){1.0f, 2.0f, 0.0f}, 0, true);
     loc_pose_t odom = {0.5f, 0.0f, 0.0f};
     loc_pose_t guess = loc_gate_guess(&g, odom);
     CHECK(fabsf(guess.x - 1.5f) < 1e-6f && fabsf(guess.y - 2.0f) < 1e-6f);
@@ -289,14 +289,14 @@ static void test_gate_accepts_and_aligns(void) {
 
 static void test_gate_rejects_jump(void) {
     loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
-    loc_gate_init(&g, ZERO, 0);
+    loc_gate_init(&g, ZERO, 0, true);
     loc_result_t r = good_result((loc_pose_t){0.35f, 0.0f, 0.0f});     /* 0.35 m > 0.3 m */
     CHECK(!loc_gate_update(&g, &c, ZERO, &r, 100000));
     CHECK(!r.accept);
     r = good_result((loc_pose_t){0.0f, 0.0f, DEG2RAD(11)});           /* 11 deg > 10 deg */
     CHECK(!loc_gate_update(&g, &c, ZERO, &r, 200000));
     r = good_result((loc_pose_t){0.0f, 0.0f, DEG2RAD(-179)});         /* across +-pi from 179 deg */
-    loc_gate_init(&g, (loc_pose_t){0, 0, DEG2RAD(179)}, 0);
+    loc_gate_init(&g, (loc_pose_t){0, 0, DEG2RAD(179)}, 0, true);
     CHECK(loc_gate_update(&g, &c, ZERO, &r, 300000));                 /* only 2 deg */
     /* the matcher's own rejection is never overridden */
     r = good_result(ZERO); r.accept = false; r.status = LOC_ST_LOW_OVERLAP;
@@ -305,7 +305,7 @@ static void test_gate_rejects_jump(void) {
 
 static void test_gate_stops_after_2s(void) {
     loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
-    loc_gate_init(&g, ZERO, 0);
+    loc_gate_init(&g, ZERO, 0, true);
     loc_result_t r = good_result(ZERO);
     CHECK(loc_gate_update(&g, &c, ZERO, &r, 0));
     for (uint64_t t = 400000; t <= 2000000; t += 400000) {
@@ -320,7 +320,7 @@ static void test_gate_stops_after_2s(void) {
 
 static void test_gate_resumes(void) {
     loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
-    loc_gate_init(&g, ZERO, 0);
+    loc_gate_init(&g, ZERO, 0, true);
     loc_result_t r = good_result(ZERO); r.accept = false;
     loc_gate_update(&g, &c, ZERO, &r, 3000000);
     CHECK(!g.sending);
@@ -333,9 +333,32 @@ static void test_gate_resumes(void) {
     CHECK(g.sending);
 }
 
-static void test_gate_never_sends_before_first_match(void) {
+static void test_gate_needs_resume_after_silent_gap(void) {
+    /* no scans at all for 3 s (ToF dropout, upload): the next good match must not be sent alone */
     loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
-    loc_gate_init(&g, ZERO, 0);
+    loc_gate_init(&g, ZERO, 0, true);
+    loc_result_t r = good_result(ZERO);
+    CHECK(loc_gate_update(&g, &c, ZERO, &r, 0));
+    r = good_result((loc_pose_t){0.1f, 0, 0});
+    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 3000000));
+    CHECK(r.accept && !g.sending);
+    r = good_result((loc_pose_t){0.1f, 0, 0});
+    CHECK(loc_gate_update(&g, &c, ZERO, &r, 3400000));
+}
+
+static void test_gate_untrusted_start_needs_two(void) {
+    /* ground init failed: the alignment is only the configured start pose */
+    loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
+    loc_gate_init(&g, ZERO, 0, false);
+    loc_result_t r = good_result(ZERO);
+    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 400000));
+    r = good_result(ZERO);
+    CHECK(loc_gate_update(&g, &c, ZERO, &r, 800000));
+}
+
+static void test_gate_never_sends_before_first_match(void) {
+    loc_gate_t g;
+    loc_gate_init(&g, ZERO, 0, true);
     CHECK(!g.sending);
 }
 
@@ -345,13 +368,38 @@ static void test_align_ignores_odom_reset(void) {
     /* Odometry integrates EKF2 velocity, so a PX4 position reset (a jump in
      * LOCAL_POSITION_NED x/y with unchanged velocity) never enters it. */
     loc_odom_t o; loc_odom_init(&o);
-    for (int k = 0; k <= 10; k++) loc_odom_update(&o, 0.5f, 0.0f, 0.0f, (uint64_t)k * 100000);
+    for (int k = 0; k <= 10; k++) loc_odom_update(&o, 0.5f, 0.0f, 0.0f, 0.0f, (uint64_t)k * 100000);
     CHECK(fabsf(o.pose.x - 0.5f) < 1e-4f && fabsf(o.pose.y) < 1e-6f);
-    /* 2 s gap (telemetry stalled): not integrated */
-    loc_odom_update(&o, 0.5f, 0.0f, 0.0f, 3000000);
+    /* 3 s gap (telemetry stalled): too long to trust, not integrated */
+    loc_odom_update(&o, 0.5f, 0.0f, 0.0f, 0.0f, 4000000);
     CHECK(fabsf(o.pose.x - 0.5f) < 1e-4f);
-    loc_odom_update(&o, 0.0f, 1.0f, 0.3f, 3100000);
-    CHECK(fabsf(o.pose.y - 0.05f) < 1e-4f && fabsf(o.pose.yaw - 0.3f) < 1e-6f);
+    loc_odom_update(&o, 0.0f, 1.0f, 0.3f, 3.0f, 4100000);   /* turning at 3 rad/s: 0.3 rad in 0.1 s is real */
+    CHECK(fabsf(o.pose.y - 0.05f) < 1e-4f && fabsf(o.pose.yaw - 0.3f) < 1e-5f);
+}
+
+static void test_odom_bridges_short_gap(void) {
+    /* a 1.5 s ToF/telemetry gap at 0.3 m/s: the motion must not be lost */
+    loc_odom_t o; loc_odom_init(&o);
+    loc_odom_update(&o, 0.3f, 0.0f, 0.0f, 0.0f, 0);
+    loc_odom_update(&o, 0.3f, 0.0f, 0.0f, 0.0f, 1500000);
+    CHECK(fabsf(o.pose.x - 0.45f) < 1e-4f);
+}
+
+static void test_odom_ignores_ekf_yaw_reset(void) {
+    /* EKF2 resets its heading by +0.2 rad (EV yaw fusion starts) while not turning:
+     * odometry yaw stays continuous and the velocity frame turns with the reset */
+    loc_odom_t o; loc_odom_init(&o);
+    loc_odom_update(&o, 0.0f, 0.0f, 0.0f, 0.0f, 0);
+    loc_odom_update(&o, 0.0f, 0.0f, 0.2f, 0.0f, 100000);
+    CHECK(fabsf(o.pose.yaw) < 1e-6f);
+    CHECK(o.resets == 1);
+    /* after the reset EKF2 reports north velocity in its new frame (rotated +0.2 rad):
+     * in the odometry frame that is 0.2 rad back */
+    loc_odom_update(&o, 1.0f, 0.0f, 0.2f, 0.0f, 200000);
+    loc_odom_update(&o, 1.0f, 0.0f, 0.2f, 0.0f, 300000);
+    /* trapezoid: 0.05 m (0 -> 1 m/s) + 0.1 m */
+    CHECK(fabsf(o.pose.x - 0.15f * cosf(0.2f)) < 2e-3f);
+    CHECK(fabsf(o.pose.y + 0.15f * sinf(0.2f)) < 2e-3f);
 }
 
 static void test_odom_delta_in_body_frame(void) {
@@ -408,8 +456,12 @@ int main(void) {
     RUN(test_gate_rejects_jump);
     RUN(test_gate_stops_after_2s);
     RUN(test_gate_resumes);
+    RUN(test_gate_needs_resume_after_silent_gap);
+    RUN(test_gate_untrusted_start_needs_two);
     RUN(test_gate_never_sends_before_first_match);
     RUN(test_align_ignores_odom_reset);
+    RUN(test_odom_bridges_short_gap);
+    RUN(test_odom_ignores_ekf_yaw_reset);
     RUN(test_odom_delta_in_body_frame);
     RUN(test_ev_cov_layout);
     RUN(test_ev_yaw_wrap);
