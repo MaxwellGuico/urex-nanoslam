@@ -1,0 +1,25 @@
+{
+  "source": "results/mapping/8x8_15hz_run11_20261113_174842/slam_result.npz",
+  "points": 1045,
+  "frame": "PX4 NED (x north, y east)",
+  "room_angle_deg": 5.1225009363701774,
+  "walls": 7,
+  "leftover_points": 360,
+  "walls_only": false,
+  "ndt": {
+    "file": "run11walls_ndt.bin",
+    "bytes": 7640
+  },
+  "icp": {
+    "file": "run11walls_icp.bin",
+    "bytes": 21172
+  },
+  "field": {
+    "file": "run11walls_field.bin",
+    "bytes": 7640
+  },
+  "field5": {
+    "file": "run11walls_field5.bin",
+    "bytes": 30089
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "source": "results/mapping/8x8_15hz_run11_20261113_174842/slam_result.npz",
+  "room": "maps/room_measured.json",
+  "points": 2871,
+  "frame": "PX4 NED of run 11 (x north, y east)",
+  "with_measured": true,
+  "correction": {
+    "rotate_deg": -1.8532611823257479,
+    "scale_forward": 0.979847609892455,
+    "scale_right": 1.007368656365077,
+    "shift_forward_m": 0.03501381796111375,
+    "shift_right_m": -0.08840050287154175,
+    "frame": "start box (forward, right)"
+  },
+  "ndt": {
+    "file": "run11anchplus_ndt.bin",
+    "bytes": 8380
+  },
+  "icp": {
+    "file": "run11anchplus_icp.bin",
+    "bytes": 50388
+  },
+  "field": {
+    "file": "run11anchplus_field.bin",
+    "bytes": 7315
+  },
+  "field5": {
+    "file": "run11anchplus_field5.bin",
+    "bytes": 28946
+  }
+}

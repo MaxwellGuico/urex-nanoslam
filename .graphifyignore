@@ -1,0 +1,6 @@
+# Vendored / third-party libraries - excluded from the graphify knowledge graph
+components/mavlink/
+components/espressif__esp32-camera/
+components/esp-apriltag/
+components/rjrp44__vl53l5cx/
+managed_components/
