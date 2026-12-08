@@ -18,9 +18,9 @@ END = struct.Struct('<I')
 assert HEADER.size == 12 and FRAME.size == 140 and RECORD_SIZE == 820
 
 # loc_status_t (components/localisation/localise.h)
-STATUS = ['ok', 'too_few_points', 'low_overlap', 'not_converged', 'unobservable', 'spread', 'no_map']
+STATUS = ['ok', 'too_few_points', 'low_overlap', 'not_converged', 'unobservable', 'spread', 'no_map', 'waiting_init']
 # LOC_REC_* flags
-ACCEPT, SENT, SENDING, ARMED, INIT = 0x01, 0x02, 0x04, 0x08, 0x10
+ACCEPT, SENT, SENDING, ARMED, INIT, INIT_STACK, RESEED = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
 # experiment_phase_t (main/experiment_task.h)
 PHASES = ['idle', 'prestream', 'offboard', 'arm', 'takeoff', 'dwell', 'leg', 'land', 'done', 'abort',
           'rejected', 'pilot_takeover']

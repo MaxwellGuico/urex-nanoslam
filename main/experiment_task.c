@@ -1,5 +1,6 @@
 #include "experiment_task.h"
 #include "experiment_plan.h"
+#include "loc_task.h"
 #include "mavlink_task.h"
 #include "tof_task.h"
 #include "wifi_task.h"
@@ -16,10 +17,21 @@ static SemaphoreHandle_t s_mutex;
 static experiment_status_t s_status;
 static bool s_controls;
 static const char *TAG="experiment";
+#define HOME_SHIFT_WINDOW_MS 1000
+/* Climb rate of the takeoff setpoint. 0.2 m/s kept Drone 8 below 10 cm (ground
+ * effect) for ~2 s, where it slid ~20 cm before the position controller caught
+ * up (mcl runs 5-6, 2026-12-08). A direct climb clears ground effect quickly. */
+#define EXPERIMENT_TAKEOFF_CLIMB_M_S 0.5f
+/* Touchdown motor cut (CONFIG_EXPERIMENT_TOUCHDOWN_DISARM) */
+#define TOUCHDOWN_HEIGHT_M     0.03f
+#define TOUCHDOWN_VZ_M_S       0.05f
+#define TOUCHDOWN_HOLD_MS      300
+#define TOUCHDOWN_MIN_LAND_MS  1500
+#define TOUCHDOWN_RESEND_MS    500
 static void phase(uint8_t value, uint8_t corner)
 {
     xSemaphoreTake(s_mutex,portMAX_DELAY);
-    s_status.phase=value; s_status.corner=corner;
+    s_status.phase=value; s_status.corner=corner; s_status.settled_ms=0;
     xSemaphoreGive(s_mutex);
     ESP_LOGI(TAG,"mission=%lu phase=%u corner=%u",(unsigned long)s_status.id,value,corner);
 }
@@ -28,6 +40,10 @@ void experiment_init(void)
     s_mutex=xSemaphoreCreateMutex();
     s_requests=xQueueCreate(1,sizeof(experiment_request_t));
     configASSERT(s_mutex && s_requests);
+}
+static void set_settled_ms(uint32_t ms)
+{
+    xSemaphoreTake(s_mutex,portMAX_DELAY); s_status.settled_ms=ms; xSemaphoreGive(s_mutex);
 }
 static void controls(bool enabled)
 {
@@ -44,10 +60,11 @@ experiment_status_t experiment_status(void)
 bool experiment_submit(const experiment_request_t *r)
 {
 #if CONFIG_EXPERIMENT_MISSION_ENABLED && !CONFIG_BENCH_MODE
-    if (!r->id || (r->mode<1 || r->mode>4) ||
+    if (!r->id || (r->mode<1 || r->mode>5) ||
         !isfinite(r->width)|| !isfinite(r->length)|| !isfinite(r->altitude)|| !isfinite(r->speed)||
         r->width<0.2f || r->width>10 || r->length<0.2f || r->length>10 ||
-        r->altitude<0.3f || r->altitude>2 || r->speed<0.05f || r->speed>0.5f) return false;
+        r->altitude<0.3f || r->altitude>2 || r->speed<0.05f || r->speed>0.5f ||
+        r->laps>EXPERIMENT_SQUARE_LAPS_MAX) return false;
     experiment_status_t status=experiment_status();
     if (r->id==status.id) return true; // UDP retries cannot restart the same mission.
     if (experiment_controls_enabled() || mavlink_get_state().armed) return false;
@@ -85,7 +102,26 @@ void experiment_task(void *arg)
         experiment_request_t request;
         xQueueReceive(s_requests,&request,portMAX_DELAY);
         xSemaphoreTake(s_mutex,portMAX_DELAY); s_status.id=request.id; xSemaphoreGive(s_mutex);
+        experiment_set_square_laps(request.laps);
+        if (EXPERIMENT_IS_LAPS(request.mode))
+            ESP_LOGI(TAG,"square laps: %u x (%.1f m x %.1f m)",experiment_square_laps(),
+                     (double)request.length,(double)request.width);
         drone_state_t home=mavlink_get_state();
+        /* EV on: EKF2 jumps into the map frame when the ESP's first vision pose
+         * arrives (position, and heading with EKF2_EV_CTRL yaw). Shift home by
+         * that first estimator reset (position and heading resets within
+         * HOME_SHIFT_WINDOW_MS of each other) so the frame switch moves the
+         * frame, not the drone. Later resets are corrections (EV resuming after
+         * a gap): the drone must follow them, so home is frozen after the
+         * window. Shifting by every reset moved the landing target 26 cm in mcl
+         * run 3 (2026-12-08). */
+        const drone_state_t home0=home;
+        uint32_t first_shift_ms=0;
+        /* Once EKF2 is in the map frame (EV fused), lay the mission out from the
+         * start box's map pose instead: EKF2's heading at takeoff is not the
+         * room's, and missing EKF2's heading reset rotated the 3 x 5 m loop 4 deg
+         * (front-left corner 47 cm toward the wall, mcl run 5 15:28). */
+        bool map_home=false;
         uint32_t now=(uint32_t)(esp_timer_get_time()/1000);
         if (home.armed || !healthy(home,now)) { phase(EXP_REJECTED,0); continue; }
         wifi_clear_land_request(); wifi_clear_start_request();
@@ -96,12 +132,39 @@ void experiment_task(void *arg)
         float command_z=home.z;
         experiment_xy_t command={0,0};
         bool aborted=false, was_armed=false, land_engaged=false;
+        uint32_t touchdown_since=0, touchdown_sent=0;
         phase(stage,corner);
         for (;;) {
             vTaskDelay(pdMS_TO_TICKS(20));
             now=(uint32_t)(esp_timer_get_time()/1000);
             float dt=fminf((now-last_tick)/1000.f,0.1f); last_tick=now;
             drone_state_t d=mavlink_get_state();
+            float mx,my,myaw;
+            if (!map_home && stage!=EXP_LAND && loc_map_frame_start(&mx,&my,&myaw)) {
+                map_home=true;
+                if (myaw<0.0f) myaw+=2.0f*3.14159265f;
+                ESP_LOGW(TAG,"EKF2 in the map frame: mission laid out from the start box, moved N%+.2f E%+.2f m, "
+                         "heading %+.1f deg",(double)(mx-home.x),(double)(my-home.y),
+                         (double)(remainderf(myaw-home.heading,2.0f*3.14159265f)*57.2958f));
+                home.x=mx; home.y=my; home.heading=myaw;
+            }
+            if (!map_home) {
+                float nx=home0.x+(d.slam_off_x-home0.slam_off_x), ny=home0.y+(d.slam_off_y-home0.slam_off_y);
+                float dh=d.heading_off-home0.heading_off, nh=fmodf(home0.heading+dh+4.0f*3.14159265f,2.0f*3.14159265f);
+                bool changed=fabsf(nx-home.x)>1e-4f || fabsf(ny-home.y)>1e-4f || fabsf(nh-home.heading)>1e-4f;
+                if (changed && (!first_shift_ms || now-first_shift_ms<=HOME_SHIFT_WINDOW_MS)) {
+                    if (!first_shift_ms) first_shift_ms=now;
+                    home.x=nx; home.y=ny; home.heading=nh;
+                    ESP_LOGW(TAG,"estimator reset (frame switch): home now N%+.2f E%+.2f m, heading %+.1f deg from mission start",
+                             (double)(nx-home0.x),(double)(ny-home0.y),(double)(dh*57.2958f));
+                } else if (changed) {
+                    static uint32_t last_note;
+                    if (now-last_note>2000) {
+                        ESP_LOGI(TAG,"estimator reset after the frame switch: a correction, home kept");
+                        last_note=now;
+                    }
+                }
+            }
             if (!was_armed && d.armed && (stage==EXP_PRESTREAM || stage==EXP_OFFBOARD)) {
                 controls(false); phase(EXP_PILOT_TAKEOVER,corner); break;
             }
@@ -146,7 +209,7 @@ void experiment_task(void *arg)
                 else if (!last_action || now-last_action>=500) { mavlink_arm(true); last_action=now; }
             }
             if (stage==EXP_TAKEOFF) {
-                command_z=fmaxf(target_z,command_z-0.2f*dt);
+                command_z=fmaxf(target_z,command_z-EXPERIMENT_TAKEOFF_CLIMB_M_S*dt);
                 mavlink_set_position_ned(home.x,home.y,command_z,home.heading);
                 if (fabsf(d.z-target_z)<0.1f && fabsf(d.vz)<0.08f) {
                     if (!settled) settled=now;
@@ -163,7 +226,10 @@ void experiment_task(void *arg)
                             fabsf(d.z-target_z)<=0.1f && fabsf(d.vz)<=0.08f;
                 if (!stable) settled=0;
                 else if (!settled) settled=now;
-                if (settled && now-settled>=3000) {
+                set_settled_ms(settled ? now-settled : 0);
+                uint32_t hold=(EXPERIMENT_IS_LAPS(request.mode) && corner==0)
+                              ? EXPERIMENT_LOC_FIRST_HOVER_MS : 3000;
+                if (settled && now-settled>=hold) {
                     settled=0;
                     if (corner+1u>=experiment_waypoint_count(request.mode)) {
                         stage=EXP_LAND; last_action=0;
@@ -193,6 +259,18 @@ void experiment_task(void *arg)
                                    d.custom_sub_mode==PX4_SUB_MODE_AUTO_LAND;
                 if (px4_landing) {
                     land_engaged=true;   // PX4 owns the landing; stop re-sending
+#if CONFIG_EXPERIMENT_TOUCHDOWN_DISARM
+                    /* Cut the motors as soon as it is down (Kconfig help). home0.z is the
+                     * takeoff height: EV fusion (EKF2_EV_CTRL 9) never moves z. */
+                    bool down = home0.z-d.z < TOUCHDOWN_HEIGHT_M && fabsf(d.vz) < TOUCHDOWN_VZ_M_S &&
+                                now-began >= TOUCHDOWN_MIN_LAND_MS;
+                    if (!down) touchdown_since=0;
+                    else if (!touchdown_since) touchdown_since=now;
+                    if (touchdown_since && now-touchdown_since >= TOUCHDOWN_HOLD_MS &&
+                        (!touchdown_sent || now-touchdown_sent >= TOUCHDOWN_RESEND_MS)) {
+                        mavlink_force_disarm(); touchdown_sent=now;
+                    }
+#endif
                 } else if (land_engaged) {
                     // Mode changed after PX4 accepted LAND (pilot or PX4 failsafe).
                     // Never fight it by re-commanding LAND.

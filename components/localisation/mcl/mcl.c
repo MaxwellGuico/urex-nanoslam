@@ -17,7 +17,11 @@
 #define MCL_Z_RAND       0.05f
 #define MCL_BEAM_WEIGHT  10.0f    /* effective independent beams: tempers the product */
 #define MCL_NOISE_XY     0.05f    /* m per update, + 10 % of the distance moved */
+/* 2 deg per update lets the particles follow EKF2's heading drift: with the
+ * compass off, Drone 8's gyro heading drifted ~0.1 deg/s (25 deg in mcl run 1,
+ * 2026-12-08), and MCL tracked it. Do not lower this below the gyro drift. */
 #define MCL_NOISE_YAW    0.035f   /* rad (2 deg) per update, + 10 % of the turn */
+#define MCL_NOISE_YAW_TURN 0.1f
 #define MCL_MAX_SPREAD   0.15f    /* m, accept only below this */
 #define MCL_MIN_SCORE    0.30f    /* mean field value at the estimate, 0..1 */
 #define KLD_BIN_XY       0.20f
@@ -88,7 +92,7 @@ static float beam_loglik(const loc_pt_t *body, const int *idx, int m, particle_t
 
 static void predict(loc_pose_t d) {
     float trans = hypotf(d.x, d.y), rot = fabsf(d.yaw);
-    float sxy = MCL_NOISE_XY + 0.1f * trans, syaw = MCL_NOISE_YAW + 0.1f * rot;
+    float sxy = MCL_NOISE_XY + 0.1f * trans, syaw = MCL_NOISE_YAW + MCL_NOISE_YAW_TURN * rot;
     for (int i = 0; i < s_n; i++) {
         loc_pose_t noisy = {d.x + sxy * nrand(), d.y + sxy * nrand(), d.yaw + syaw * nrand()};
         loc_pose_t q = loc_compose((loc_pose_t){s_p[i].x, s_p[i].y, s_p[i].yaw}, noisy);

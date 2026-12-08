@@ -63,6 +63,7 @@ const char *loc_status_name(loc_status_t s) {
     case LOC_ST_UNOBSERVABLE: return "unobservable";
     case LOC_ST_SPREAD: return "spread";
     case LOC_ST_NO_MAP: return "no_map";
+    case LOC_ST_WAIT_INIT: return "waiting_init";
     }
     return "?";
 }

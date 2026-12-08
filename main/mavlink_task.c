@@ -68,6 +68,7 @@ static uint32_t s_bridge_last_log_ms;
  * LOCAL_POSITION_NED samples is a PX4 estimator reset, not motion. 0.25 m in
  * 50 ms would be 5 m/s of unexplained motion. */
 #define POS_JUMP_MIN_M                0.25f
+#define HEADING_JUMP_MIN_RAD          0.05f   /* ~3 deg beyond what the yaw rate explains */
 #define POSE_STREAM_REQUEST_RETRY_MS  5000U
 
 // ---------------------------------------------------------------------------
@@ -567,6 +568,23 @@ static void parse_incoming(void)
             if (heading < 0.0f) heading += 2.0f * (float)M_PI;
 
             xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+            static uint32_t s_heading_boot_ms;   /* time_boot_ms of the previous ATTITUDE */
+            if (s_state.last_att_ms != 0 && s_heading_boot_ms != 0) {
+                float dt = (float)(att.time_boot_ms - s_heading_boot_ms) / 1000.0f;
+                if (dt > 0.0f && dt <= 0.5f) {
+                    float step = heading - s_state.heading;
+                    while (step > (float)M_PI) step -= 2.0f * (float)M_PI;
+                    while (step < -(float)M_PI) step += 2.0f * (float)M_PI;
+                    float unexplained = step - att.yawspeed * dt;
+                    if (fabsf(unexplained) > HEADING_JUMP_MIN_RAD + 0.5f * fabsf(att.yawspeed * dt)) {
+                        s_state.heading_off += unexplained;
+                        s_state.heading_resets++;
+                        ESP_LOGW(TAG, "PX4 heading reset of %.1f deg (#%u)", (double)(unexplained * 57.2958f),
+                                 (unsigned)s_state.heading_resets);
+                    }
+                }
+            }
+            s_heading_boot_ms   = att.time_boot_ms;
             s_state.heading     = heading;
             s_state.roll        = att.roll;
             s_state.pitch       = att.pitch;
@@ -731,6 +749,18 @@ void mavlink_arm(bool arm)
 void mavlink_set_offboard_mode(void)
 {
     send_offboard_mode();
+}
+
+void mavlink_force_disarm(void)
+{
+    /* MAV_CMD_COMPONENT_ARM_DISARM param2 21196: disarm even if PX4's land
+     * detector has not declared landed yet (it takes >1 s on Drone 8, which
+     * skids on the floor meanwhile). Only experiment_task's touchdown check calls it. */
+    mavlink_message_t msg;
+    mavlink_msg_command_long_pack(OBC_SYSID, OBC_COMPID, &msg, PX4_SYSID, PX4_COMPID,
+                                  MAV_CMD_COMPONENT_ARM_DISARM, 0, 0.0f, 21196.0f, 0, 0, 0, 0, 0);
+    send_message(&msg);
+    ESP_LOGW(TAG, "touchdown: forced DISARM sent");
 }
 
 void mavlink_send_land_command(void)

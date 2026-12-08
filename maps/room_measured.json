@@ -1,0 +1,131 @@
+{
+  "note": "Room measured 2026-12-08 from the start box (origin = drone centre in the box). x = forward (nose), y = right, metres. Offsets measured by tape; segment ends not measured are taken from the run 11 wall fit (maps/run11walls_walls.json) and marked 'ends from map'. Right side re-measured 2026-12-08 15:50 (hand sketch): panel 270 cm right from forward -0.72 to 2.18, object 243 cm right from 2.18 to 4.41, right wall 318 cm from 4.04 to the front-right recess (+47 cm).",
+  "start_box_in_map": {
+    "x": -0.058,
+    "y": -0.249,
+    "yaw_deg": 3.86,
+    "source": "run 11 first pose (CONFIG_LOC_START_*)"
+  },
+  "segments": [
+    {
+      "name": "left wall",
+      "p0": [
+        -1.3,
+        -2.563
+      ],
+      "p1": [
+        6.675,
+        -2.563
+      ],
+      "measured": "256.3 cm left"
+    },
+    {
+      "name": "front-left recess",
+      "p0": [
+        6.675,
+        -2.563
+      ],
+      "p1": [
+        6.675,
+        -1.32
+      ],
+      "measured": "47 cm deeper than the front wall; right end from map"
+    },
+    {
+      "name": "recess side",
+      "p0": [
+        6.205,
+        -1.32
+      ],
+      "p1": [
+        6.675,
+        -1.32
+      ],
+      "measured": "position from map"
+    },
+    {
+      "name": "back wall",
+      "p0": [
+        -1.3,
+        -2.563
+      ],
+      "p1": [
+        -1.3,
+        2.7
+      ],
+      "measured": "130 cm behind; runs right to the right panel (sketch 2026-12-08 15:50)"
+    },
+    {
+      "name": "front wall",
+      "p0": [
+        6.205,
+        -1.32
+      ],
+      "p1": [
+        6.205,
+        1.64
+      ],
+      "measured": "620.5 cm ahead; ends from the map"
+    },
+    {
+      "name": "front-right recess",
+      "p0": [
+        6.675,
+        1.64
+      ],
+      "p1": [
+        6.675,
+        3.18
+      ],
+      "measured": "47 cm deeper than the front wall (sketch); left end from the map"
+    },
+    {
+      "name": "front-right recess side",
+      "p0": [
+        6.205,
+        1.64
+      ],
+      "p1": [
+        6.675,
+        1.64
+      ],
+      "measured": "position from the map"
+    },
+    {
+      "name": "right wall",
+      "p0": [
+        4.035,
+        3.18
+      ],
+      "p1": [
+        6.675,
+        3.18
+      ],
+      "measured": "318 cm right (A3); runs 264 cm back from the front-right recess (sketch)"
+    },
+    {
+      "name": "right object",
+      "p0": [
+        2.18,
+        2.43
+      ],
+      "p1": [
+        4.41,
+        2.43
+      ],
+      "measured": "243 cm right, 223 cm long, from where the panel ends (sketch)"
+    },
+    {
+      "name": "right panel (cardboard)",
+      "p0": [
+        -0.7200000000000001,
+        2.7
+      ],
+      "p1": [
+        2.1799999999999997,
+        2.7
+      ],
+      "measured": "270 cm right, 290 cm long, its back end 58 cm in front of the back wall (sketch)"
+    }
+  ]
+}

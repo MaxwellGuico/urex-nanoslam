@@ -53,7 +53,9 @@ typedef struct __attribute__((packed)) {
 #define LOC_REC_SENT     0x02   /* sent to PX4 as VISION_POSITION_ESTIMATE */
 #define LOC_REC_SENDING  0x04   /* gate in sending state after this scan */
 #define LOC_REC_ARMED    0x08
-#define LOC_REC_INIT     0x10   /* ground init scan */
+#define LOC_REC_INIT     0x10   /* in-air init search ran on this scan */
+#define LOC_REC_INIT_STACK 0x20 /* scan stacked for the in-air init */
+#define LOC_REC_RESEED   0x40   /* MCL/AMCL re-seeded around the guess after this scan */
 
 typedef struct __attribute__((packed)) {
     float   dx, dy, dyaw;

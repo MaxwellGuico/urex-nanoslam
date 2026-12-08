@@ -19,6 +19,7 @@ typedef enum {
     LOC_ST_UNOBSERVABLE,    /* e.g. one straight wall: sliding along it is free */
     LOC_ST_SPREAD,          /* MCL: particles too spread out */
     LOC_ST_NO_MAP,
+    LOC_ST_WAIT_INIT,       /* loc_task: no fix yet (on the ground, or before the in-air init) */
 } loc_status_t;
 
 typedef struct {

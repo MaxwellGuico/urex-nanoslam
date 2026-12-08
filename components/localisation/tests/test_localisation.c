@@ -233,8 +233,10 @@ static void test_mcl_converges(void) {
             bool near_ndt = pos_err(r.pose, v->ndt) <= 0.08f && yaw_err(r.pose, v->ndt) <= DEG2RAD(4);
             bool near_icp = v->icp_ok && pos_err(r.pose, v->icp) <= 0.08f && yaw_err(r.pose, v->icp) <= DEG2RAD(4);
             if (!near_ndt && !near_icp) {
-                printf("  %s vector %d: (%.3f %.3f %.1f) vs NDT (%.3f %.3f %.1f)\n", amcl ? "AMCL" : "MCL", k,
-                       r.pose.x, r.pose.y, r.pose.yaw * 57.3f, v->ndt.x, v->ndt.y, v->ndt.yaw * 57.3f);
+                printf("  %s vector %d: (%.3f %.3f %.1f) vs NDT (%.3f %.3f %.1f) ICP%s (%.3f %.3f %.1f) guess (%.3f %.3f %.1f) n=%d\n",
+                       amcl ? "AMCL" : "MCL", k, r.pose.x, r.pose.y, r.pose.yaw * 57.3f, v->ndt.x, v->ndt.y,
+                       v->ndt.yaw * 57.3f, v->icp_ok ? "" : "(rejected)", v->icp.x, v->icp.y, v->icp.yaw * 57.3f,
+                       v->guess.x, v->guess.y, v->guess.yaw * 57.3f, v->n);
                 CHECK(0);
             }
         }
@@ -362,44 +364,57 @@ static void test_gate_never_sends_before_first_match(void) {
     CHECK(!g.sending);
 }
 
-/* --- odometry ---------------------------------------------------------------- */
-
-static void test_align_ignores_odom_reset(void) {
-    /* Odometry integrates EKF2 velocity, so a PX4 position reset (a jump in
-     * LOCAL_POSITION_NED x/y with unchanged velocity) never enters it. */
-    loc_odom_t o; loc_odom_init(&o);
-    for (int k = 0; k <= 10; k++) loc_odom_update(&o, 0.5f, 0.0f, 0.0f, 0.0f, (uint64_t)k * 100000);
-    CHECK(fabsf(o.pose.x - 0.5f) < 1e-4f && fabsf(o.pose.y) < 1e-6f);
-    /* 3 s gap (telemetry stalled): too long to trust, not integrated */
-    loc_odom_update(&o, 0.5f, 0.0f, 0.0f, 0.0f, 4000000);
-    CHECK(fabsf(o.pose.x - 0.5f) < 1e-4f);
-    loc_odom_update(&o, 0.0f, 1.0f, 0.3f, 3.0f, 4100000);   /* turning at 3 rad/s: 0.3 rad in 0.1 s is real */
-    CHECK(fabsf(o.pose.y - 0.05f) < 1e-4f && fabsf(o.pose.yaw - 0.3f) < 1e-5f);
+static void test_gate_holds_yaw(void) {
+    /* hold_yaw: matches that agree on position but are rotated 3 deg: position is taken,
+     * heading stays odometry + init offset, so it cannot creep match by match */
+    loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
+    c.hold_yaw = true;
+    c.max_jump_rad = DEG2RAD(5);
+    loc_gate_init(&g, (loc_pose_t){0}, 0, true);
+    loc_pose_t odom = {0};
+    for (int k = 1; k <= 10; k++) {
+        loc_pose_t guess = loc_gate_guess(&g, odom);
+        loc_result_t r = { .pose = { guess.x + 0.01f, guess.y, guess.yaw + DEG2RAD(3) }, .accept = true };
+        loc_gate_update(&g, &c, odom, &r, (uint64_t)k * 400000);
+        CHECK(r.accept && fabsf(r.pose.yaw) < 1e-6f);
+    }
+    CHECK(fabsf(g.map_T_odom.yaw) < 1e-6f && fabsf(g.map_T_odom.x - 0.10f) < 1e-4f);
+    /* 8 deg off: rejected */
+    loc_result_t bad = { .pose = { 0.1f, 0, DEG2RAD(8) }, .accept = true };
+    loc_gate_update(&g, &c, odom, &bad, 5000000);
+    CHECK(!bad.accept);
 }
 
-static void test_odom_bridges_short_gap(void) {
-    /* a 1.5 s ToF/telemetry gap at 0.3 m/s: the motion must not be lost */
+/* --- odometry ---------------------------------------------------------------- */
+
+static void test_odom_follows_position(void) {
+    /* Odometry steps along the jump-free EKF2 position */
     loc_odom_t o; loc_odom_init(&o);
-    loc_odom_update(&o, 0.3f, 0.0f, 0.0f, 0.0f, 0);
-    loc_odom_update(&o, 0.3f, 0.0f, 0.0f, 0.0f, 1500000);
-    CHECK(fabsf(o.pose.x - 0.45f) < 1e-4f);
+    for (int k = 0; k <= 10; k++) loc_odom_update(&o, 10.0f + 0.05f * k, 3.0f, 0.0f, 0.0f, (uint64_t)k * 100000);
+    CHECK(fabsf(o.pose.x - 0.5f) < 1e-4f && fabsf(o.pose.y) < 1e-6f);
+    loc_odom_update(&o, 10.5f, 3.05f, 0.3f, 3.0f, 1100000);   /* turning at 3 rad/s: real, not a reset */
+    CHECK(fabsf(o.pose.y - 0.05f) < 1e-4f && fabsf(o.pose.yaw - 0.3f) < 1e-5f && o.resets == 0);
+}
+
+static void test_odom_bridges_gap(void) {
+    /* a 3 s ToF/telemetry gap: the position step still counts */
+    loc_odom_t o; loc_odom_init(&o);
+    loc_odom_update(&o, 0.0f, 0.0f, 0.0f, 0.0f, 0);
+    loc_odom_update(&o, 0.9f, 0.0f, 0.0f, 0.0f, 3000000);
+    CHECK(fabsf(o.pose.x - 0.9f) < 1e-4f);
 }
 
 static void test_odom_ignores_ekf_yaw_reset(void) {
     /* EKF2 resets its heading by +0.2 rad (EV yaw fusion starts) while not turning:
-     * odometry yaw stays continuous and the velocity frame turns with the reset */
+     * odometry yaw stays continuous and later position steps turn back with it */
     loc_odom_t o; loc_odom_init(&o);
     loc_odom_update(&o, 0.0f, 0.0f, 0.0f, 0.0f, 0);
     loc_odom_update(&o, 0.0f, 0.0f, 0.2f, 0.0f, 100000);
     CHECK(fabsf(o.pose.yaw) < 1e-6f);
     CHECK(o.resets == 1);
-    /* after the reset EKF2 reports north velocity in its new frame (rotated +0.2 rad):
-     * in the odometry frame that is 0.2 rad back */
-    loc_odom_update(&o, 1.0f, 0.0f, 0.2f, 0.0f, 200000);
-    loc_odom_update(&o, 1.0f, 0.0f, 0.2f, 0.0f, 300000);
-    /* trapezoid: 0.05 m (0 -> 1 m/s) + 0.1 m */
-    CHECK(fabsf(o.pose.x - 0.15f * cosf(0.2f)) < 2e-3f);
-    CHECK(fabsf(o.pose.y + 0.15f * sinf(0.2f)) < 2e-3f);
+    loc_odom_update(&o, 0.15f, 0.0f, 0.2f, 0.0f, 200000);
+    CHECK(fabsf(o.pose.x - 0.15f * cosf(0.2f)) < 1e-4f);
+    CHECK(fabsf(o.pose.y + 0.15f * sinf(0.2f)) < 1e-4f);
 }
 
 static void test_odom_delta_in_body_frame(void) {
@@ -459,8 +474,9 @@ int main(void) {
     RUN(test_gate_needs_resume_after_silent_gap);
     RUN(test_gate_untrusted_start_needs_two);
     RUN(test_gate_never_sends_before_first_match);
-    RUN(test_align_ignores_odom_reset);
-    RUN(test_odom_bridges_short_gap);
+    RUN(test_gate_holds_yaw);
+    RUN(test_odom_follows_position);
+    RUN(test_odom_bridges_gap);
     RUN(test_odom_ignores_ekf_yaw_reset);
     RUN(test_odom_delta_in_body_frame);
     RUN(test_ev_cov_layout);

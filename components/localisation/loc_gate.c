@@ -3,7 +3,7 @@
 #define LOC_GATE_RESUME_AFTER 2
 
 loc_gate_cfg_t loc_gate_default(void) {
-    return (loc_gate_cfg_t){ .max_jump_m = 0.3f, .max_jump_rad = 0.1745f,
+    return (loc_gate_cfg_t){ .max_jump_m = 0.3f, .max_jump_rad = 0.1745f, .hold_yaw = false,
                              .lost_after_us = 2000000, .resume_after = LOC_GATE_RESUME_AFTER };
 }
 
@@ -44,6 +44,7 @@ bool loc_gate_update(loc_gate_t *g, const loc_gate_cfg_t *c, loc_pose_t odom, lo
     g->accepted++;
     g->rejected_in_row = 0;
     g->last_ok_us = now_us;
+    if (c->hold_yaw) r->pose.yaw = guess.yaw;   /* position from the match, heading from odometry */
     g->map_T_odom = loc_compose(r->pose, loc_inverse(odom));
     if (g->good_in_row < 255) g->good_in_row++;
     if (!g->sending && g->good_in_row >= g->need) g->sending = true;

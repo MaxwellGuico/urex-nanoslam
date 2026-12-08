@@ -113,6 +113,8 @@ typedef struct __attribute__((packed)) {
 #define CMD_SET_NAV_TAGS  0x04
 #define CMD_START         0x05   /* arm and take off */
 #define CMD_SET_PEERS     0x06   /* update nearby drone positions */
+/* 0x07: CMD_EXPERIMENT (experiment_task.h) */
+#define CMD_LOC_UPLOAD    0x08   /* re-send the last localisation log (loc_task.h) */
 
 /* ---------------------------------------------------------------------------
  * Navigation-tag position packet — received from laptop over UDP.

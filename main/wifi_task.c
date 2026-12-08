@@ -5,6 +5,7 @@
 #include "odom.h"
 #include "tof_task.h"
 #include "experiment_task.h"
+#include "loc_task.h"
 #include "esp_random.h"
 
 #include "freertos/FreeRTOS.h"
@@ -361,12 +362,15 @@ void wifi_task(void *arg)
             uint8_t cmd_buf[256];
             int len = recvfrom(rx_sock, cmd_buf, sizeof(cmd_buf), 0, NULL, NULL);
             if (len >= 2 && cmd_buf[0] == WIFI_PKT_CMD) {
-                if (cmd_buf[1] == CMD_EXPERIMENT && len==23) {
-                    experiment_request_t r={.mode=cmd_buf[2]};
+                if (cmd_buf[1] == CMD_EXPERIMENT && (len==23 || len==24)) {
+                    experiment_request_t r={.mode=cmd_buf[2], .laps=(uint8_t)(len==24 ? cmd_buf[23] : 0)};
                     memcpy(&r.id,cmd_buf+3,4);
                     memcpy(&r.width,cmd_buf+7,4); memcpy(&r.length,cmd_buf+11,4);
                     memcpy(&r.altitude,cmd_buf+15,4); memcpy(&r.speed,cmd_buf+19,4);
                     if (!experiment_submit(&r)) ESP_LOGW(TAG,"Experiment command rejected");
+                } else if (cmd_buf[1] == CMD_LOC_UPLOAD) {
+                    ESP_LOGI(TAG, "CMD_LOC_UPLOAD");
+                    loc_request_upload();
                 } else if (cmd_buf[1] == CMD_SET_NAV_TAGS) {
                     handle_nav_tags(cmd_buf, len);
                 } else if (cmd_buf[1] == CMD_SET_PEERS) {

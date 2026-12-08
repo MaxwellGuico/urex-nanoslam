@@ -1,0 +1,21 @@
+{
+  "source": "maps/room_measured.json",
+  "points": 928,
+  "frame": "PX4 NED of run 11 (x north, y east)",
+  "ndt": {
+    "file": "room_ndt.bin",
+    "bytes": 7140
+  },
+  "icp": {
+    "file": "room_icp.bin",
+    "bytes": 19036
+  },
+  "field": {
+    "file": "room_field.bin",
+    "bytes": 6902
+  },
+  "field5": {
+    "file": "room_field5.bin",
+    "bytes": 27342
+  }
+}

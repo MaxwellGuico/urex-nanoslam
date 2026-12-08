@@ -43,6 +43,11 @@ typedef struct {
     float slam_x, slam_y;
     float slam_off_x, slam_off_y;
     uint16_t pos_resets;
+    // Sum of PX4 heading resets (steps the yaw rate does not explain, e.g. EV
+    // yaw fusion starting), radians. experiment_task shifts its home by these
+    // and by slam_off_* so an estimator reset does not move the drone.
+    float heading_off;
+    uint16_t heading_resets;
 
     // Velocity in NED frame, m/s (from LOCAL_POSITION_NED)
     float vx, vy, vz;
@@ -126,6 +131,8 @@ void mavlink_set_offboard_mode(void);
 
 // Send MAV_CMD_NAV_LAND. PX4 will descend and disarm automatically.
 void mavlink_send_land_command(void);
+/* Forced disarm (param2 21196): for experiment_task's touchdown check only. */
+void mavlink_force_disarm(void);
 
 // ---------------------------------------------------------------------------
 // Telemetry readback

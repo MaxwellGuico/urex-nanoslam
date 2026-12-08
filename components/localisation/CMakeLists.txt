@@ -1,6 +1,6 @@
 # Onboard scan-to-map localisation (NDT, ICP, MCL, AMCL). Hardware-free, like
 # components/nanoslam; the task glue lives in main/loc_task.c.
-set(LOC_SOURCES map_loader.c localise.c ndt/ndt.c icp/icp_map.c mcl/mcl.c loc_gate.c loc_odom.c ev_sender.c)
+set(LOC_SOURCES map_loader.c localise.c ndt/ndt.c icp/icp_map.c mcl/mcl.c loc_gate.c loc_odom.c loc_init.c ev_sender.c)
 set(LOC_INCLUDES ".")
 
 if(COMMAND idf_component_register)
@@ -31,4 +31,11 @@ else()
         LOC_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/../../maps"
         LOC_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     add_test(NAME loc_tests COMMAND loc_tests)
+
+    # Flight-log replay (laptop/localisation/replay.py): needs nanoslam's scan -> points
+    set(NS ${CMAKE_CURRENT_SOURCE_DIR}/../nanoslam)
+    add_executable(loc_replay tests/replay.c ${NS}/scan.c ${NS}/icp/icp.c ${NS}/icp/icp_line.c)
+    target_include_directories(loc_replay PRIVATE ${NS} ${NS}/icp)
+    target_link_libraries(loc_replay PRIVATE localisation)
+    target_compile_options(loc_replay PRIVATE -O2 -Wno-address-of-packed-member)
 endif()

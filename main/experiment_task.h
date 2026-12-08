@@ -9,14 +9,22 @@
  * flown clockwise: W to the SW corner, N, E, S, then W back to takeoff. */
 #define EXPERIMENT_RECTANGLE_CENTRED 3
 #define EXPERIMENT_SQUARE_LAPS_MODE 4
+#define EXPERIMENT_CORNER_LAPS_MODE 5   /* mode 4's laps, taking off at the back-left corner */
+#define EXPERIMENT_IS_LAPS(mode) ((mode)==EXPERIMENT_SQUARE_LAPS_MODE || (mode)==EXPERIMENT_CORNER_LAPS_MODE)
 /* Phase is included in telemetry, and every phase transition is recorded by host. */
 typedef enum {
     EXP_IDLE, EXP_PRESTREAM, EXP_OFFBOARD, EXP_ARM, EXP_TAKEOFF,
     EXP_DWELL, EXP_LEG, EXP_LAND, EXP_DONE, EXP_ABORT, EXP_REJECTED,
     EXP_PILOT_TAKEOVER
 } experiment_phase_t;
-typedef struct { uint32_t id; uint8_t mode; float width, length, altitude, speed; } experiment_request_t;
-typedef struct { uint32_t id; uint8_t phase, corner; } experiment_status_t;
+typedef struct { uint32_t id; uint8_t mode; float width, length, altitude, speed; uint8_t laps; /* mode 4; 0 = default */ } experiment_request_t;
+typedef struct {
+    uint32_t id; uint8_t phase, corner;
+    uint32_t settled_ms;    /* EXP_DWELL: how long the hover has been stable (0 = not yet) */
+} experiment_status_t;
+/* Localisation test (mode 4): the first hover is held this long once stable,
+ * so loc_task can stack settled scans for its in-air init (loc_init.h). */
+#define EXPERIMENT_LOC_FIRST_HOVER_MS 6000
 void experiment_init(void);
 bool experiment_submit(const experiment_request_t *request);
 void experiment_task(void *arg);

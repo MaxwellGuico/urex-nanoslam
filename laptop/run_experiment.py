@@ -17,6 +17,7 @@ from pathlib import Path
 import secrets
 import selectors
 import socket
+import subprocess
 import time
 from contextlib import ExitStack
 import sys
@@ -76,6 +77,45 @@ def draw_plan(path: Path, waypoints, args) -> None:
     fig.tight_layout(); fig.savefig(path,dpi=130); plt.close(fig)
 
 
+LOC_RECEIVE=Path(__file__).resolve().parent/'localisation'/'loc_receive.py'
+
+def start_loc_receiver(args):
+    """square-laps is the localisation test: collect its onboard log after landing."""
+    if args.mode!='square-laps' or not args.execute or args.no_loc_receive: return None
+    # --no-fetch: an old log still on the drone must not be taken for this flight's
+    proc=subprocess.Popen([sys.executable,str(LOC_RECEIVE),'--once','--no-fetch'])
+    time.sleep(.5)
+    if proc.poll() is not None:
+        print('loc_receive.py did not start (UDP 5009 busy? another receiver running?); '
+              'collect the log with it yourself')
+        return None
+    print('Started loc_receive.py for the localisation log (UDP 5009)')
+    return proc
+
+def finish_loc_receiver(proc,args,source):
+    """Wait for the log after landing; ask the drone to re-send once if it did not arrive."""
+    if proc is None: return
+    drone=source or f'172.20.10.{args.drone_id}'
+    try:
+        for attempt in range(2):
+            try:
+                proc.wait(timeout=args.loc_wait if attempt==0 else 30.)
+                return
+            except subprocess.TimeoutExpired:
+                if attempt==0:
+                    print(f'No localisation log yet; asking {drone} to re-send it')
+                    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as tx:
+                        tx.sendto(bytes([0x02,0x08]),(drone,args.cmd_port))   # CMD_LOC_UPLOAD
+        print('No localisation log received. While the drone is on the ground and not re-armed, '
+              'run laptop/localisation/loc_receive.py to fetch it.')
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try: proc.wait(timeout=5)
+            except subprocess.TimeoutExpired: proc.kill()
+
 def main(argv=None):
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--mode',choices=['manual','takeoff-land','rectangle','square-laps'],default='manual',
@@ -83,9 +123,10 @@ def main(argv=None):
     ap.add_argument('--execute',action='store_true',help='Send the selected autonomous mission command')
     ap.add_argument('--profile',choices=['off','8x8_15','4x4_30','4x4_60'],default='8x8_15',help='Expected sensor profile (off for baseline flight); rejects mismatched firmware')
     ap.add_argument('--record-tof',action='store_true',help='Save every received native ToF frame')
-    ap.add_argument('--start',choices=['corner','bottom-centre'],default='corner',
-                    help='Rectangle takeoff point: SW corner (default) or middle of the bottom edge '
-                         '(needs firmware with mission mode 3)')
+    ap.add_argument('--start',choices=['corner','bottom-centre'],default=None,
+                    help='Takeoff point. rectangle: SW corner (default) or middle of the bottom edge '
+                         '(mission mode 3). square-laps: middle of the back edge (default) or the back-left '
+                         'corner (mission mode 5; start box near a wall)')
     ap.add_argument('--plot',type=Path,help='Preview: write the planned path to this PNG '
                     '(default results/previews/<time>-<mode>.png)')
     ap.add_argument('--width',type=float,default=1.,help='East-west size (m)')
@@ -101,29 +142,50 @@ def main(argv=None):
     ap.add_argument('--tof-port',type=int,default=5007)
     ap.add_argument('--cmd-port',type=int,default=5006)
     ap.add_argument('--output',type=Path,help='New run directory; must not already exist')
+    ap.add_argument('--laps',type=int,help='square-laps: laps of the square (1-10; default 4)')
+    ap.add_argument('--no-loc-receive',action='store_true',
+                    help='square-laps: do not start laptop/localisation/loc_receive.py (start it yourself)')
+    ap.add_argument('--loc-wait',type=float,default=60.,
+                    help='square-laps: seconds to wait after the mission for the localisation log')
     args=ap.parse_args(argv)
     if args.duration is not None and (args.duration<=0 or args.mode!='manual'):
         ap.error('--duration must be positive and is only for manual recording')
-    if args.timeout is None: args.timeout=300. if args.mode=='square-laps' else 180.
+    if args.laps is not None and (args.mode!='square-laps' or not 1<=args.laps<=10):
+        ap.error('--laps is 1-10 and only for --mode square-laps')
+    laps=args.laps if args.laps is not None else 4
+    if args.timeout is None:
+        # square-laps: per lap the perimeter at the setpoint speed, 4 corner hovers and settling
+        # mcl run 5 (3 x 5 m, 2 laps) took ~230 s, past the old 60 + laps*(perimeter/speed + 32) s
+        args.timeout=(max(150., 90.+laps*(2*(args.width+args.length)/args.speed+4*15.))
+                      if args.mode=='square-laps' else 180.)
     if args.timeout<=0 or args.preflight_timeout<=0: ap.error('timeouts must be positive')
     if args.profile=='off' and args.record_tof:
         ap.error('--record-tof requires an active ToF profile')
     expected_side,expected_hz=(0,0) if args.profile=='off' else (int(args.profile[0]),int(args.profile.split("_")[1]))
-    if args.start!='corner' and args.mode!='rectangle': ap.error('--start only applies to --mode rectangle')
-    mission_mode=('rectangle-centred' if args.start=='bottom-centre' else 'rectangle') if args.mode=='rectangle' else args.mode
+    if args.start is not None and args.mode not in ('rectangle','square-laps'):
+        ap.error('--start only applies to --mode rectangle or square-laps')
+    if args.start is None: args.start='bottom-centre' if args.mode=='square-laps' else 'corner'
+    if args.mode=='rectangle':
+        mission_mode='rectangle-centred' if args.start=='bottom-centre' else 'rectangle'
+    elif args.mode=='square-laps':
+        # corner: takeoff at the back-left corner (start box near a wall), same rectangle
+        mission_mode='corner-laps' if args.start=='corner' else 'square-laps'
+    else:
+        mission_mode=args.mode
     mission_id=secrets.randbelow(2**32-1)+1
     try: command=build_experiment(mission_id,mission_mode if args.mode!='manual' else 'rectangle',
-                args.width,args.length,args.altitude,args.speed)
+                args.width,args.length,args.altitude,args.speed,
+                laps=args.laps if args.mode=='square-laps' else None)
     except ValueError as exc: ap.error(str(exc))
     if args.mode!='manual' and not args.execute:
         path=(f'width={args.width} m east-west, length={args.length} m north; takeoff at '
               f'{"the middle of the bottom edge" if args.start=="bottom-centre" else "the SW corner"}; '
               if args.mode=='rectangle' else
-              f'square {args.length} m north x {args.width} m east from the middle of its bottom edge, 4 laps; '
+              f'square {args.length} m forward x {args.width} m {"right from its back-left corner" if args.start=="corner" else "wide from the middle of its back edge"}, {laps} laps; '
               if args.mode=='square-laps' else '')
         sequence=('3 s stationary at each corner; return to takeoff (0,0), then LAND.'
                   if args.mode in ('rectangle','square-laps') else 'settle, hold 3 s, then LAND.')
-        waypoints=mission_waypoints(mission_mode,args.width,args.length)
+        waypoints=mission_waypoints(mission_mode,args.width,args.length,laps)
         if len(waypoints)>1:
             print('Waypoints (north, east) m from takeoff: '+' -> '.join(f'({n:+.2f}, {e:+.2f})' for n,e in waypoints))
             plot=args.plot or Path('results/previews')/f'{datetime.now():%Y%m%d-%H%M%S}-{mission_mode}.png'
@@ -157,6 +219,7 @@ def main(argv=None):
     source=args.source; boot=None; began=time.monotonic(); accepted=False; terminal=False
     send_time=None; last_send=0; last_phase=None; last_print=0
     print(f'Recording to {directory}. Manual mode sends no commands.' if args.mode=='manual' else f'Recording to {directory}; waiting for synchronized PX4 telemetry before starting.')
+    loc_rx=start_loc_receiver(args)
     try:
         with ExitStack() as stack:
             selector=stack.enter_context(selectors.DefaultSelector())
@@ -292,5 +355,6 @@ def main(argv=None):
         stats['finished_unix_ns']=time.time_ns()
         (directory/'summary.json').write_text(json.dumps(stats,indent=2)+'\n')
         print(f'Saved {directory}; outcome={stats["outcome"]}')
+        finish_loc_receiver(loc_rx,args,source)
     return 0 if stats['outcome'] in ('completed','DONE','interrupted') else 1
 if __name__=='__main__': raise SystemExit(main())

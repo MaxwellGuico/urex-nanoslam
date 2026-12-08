@@ -13,6 +13,9 @@ def test_onboard_mission_state_machine(tmp_path, without_tof, obstacle_abort):
     'esp_log.h':'#define ESP_LOGI(...) ((void)0)\n#define ESP_LOGW(...) ((void)0)\n',
     'tof_task.h':'#include <stdbool.h>\n#define TOF_NAV_MAX_FRAME_AGE_MS 250\nbool tof_all_sensors_fresh(unsigned);\nfloat tof_get_min_range_in_sector(float,float);\n',
     'wifi_task.h':'#include <stdbool.h>\nbool wifi_land_requested(void);\nvoid wifi_clear_land_request(void);\nvoid wifi_clear_start_request(void);\n',
+    # no localisation in the simulator: the mission keeps its takeoff home
+    'loc_task.h':'#include <stdbool.h>\nstatic inline bool loc_map_frame_start(float *x,float *y,float *yaw)'
+                 '{(void)x;(void)y;(void)yaw;return false;}\n',
     'freertos/FreeRTOS.h':'''#pragma once
 #include <assert.h>
 #define pdTRUE 1
@@ -51,6 +54,7 @@ void xSemaphoreGive(SemaphoreHandle_t);
 static jmp_buf finished;
 static drone_state_t d;
 static experiment_request_t request;
+static int force_count;
 static int delivered, scenario, land_count, arm_count, mode_count, land_ticks;
 static int64_t now_us=1000000;
 static unsigned last_phase=255,last_corner=255,dwell_began,dwell_count;
@@ -84,6 +88,12 @@ void vTaskDelay(unsigned ms) {
  if(scenario==2 && status.phase==EXP_LEG) d.custom_main_mode=3; // pilot takeover
  // PX4 accepted LAND, then the pilot switches mode 3 s later: the ESP must not re-command LAND.
  if(scenario==10 && status.phase==EXP_LAND && land_count && ++land_ticks==150) d.custom_main_mode=3;
+ /* PX4 LAND descends at 0.2 m/s and stays armed (its land detector is slow): the
+  * ESP must cut the motors once down and still, never while still descending. */
+ if(scenario==13 && status.phase==EXP_LAND && land_count) {
+    if(d.z<2.0f) { d.z=fminf(2.0f,d.z+0.2f*ms/1000.f); d.vz=0.2f; assert(force_count==0); }
+    else d.vz=0;
+ }
 }
 drone_state_t mavlink_get_state(void) {return d;}
 clock_sync_status_t mavlink_clock_status(void) {
@@ -103,9 +113,10 @@ void wifi_clear_start_request(void) {}
 void mavlink_set_hold(void) {}
 void mavlink_set_offboard_mode(void) {++mode_count;if(scenario!=5) d.custom_main_mode=6;}
 void mavlink_arm(bool armed) {++arm_count;d.armed=armed;}
+void mavlink_force_disarm(void) {++force_count;d.armed=false;}
 void mavlink_send_land_command(void) {
  ++land_count;d.custom_main_mode=4;
- if(scenario==10) d.custom_sub_mode=6; else d.armed=false;
+ if(scenario==10 || scenario==13) d.custom_sub_mode=6; else d.armed=false;
 }
 void mavlink_set_position_ned(float x,float y,float z,float yaw) {
  d.x=x;d.y=y;d.z=z;d.heading=yaw;
@@ -122,7 +133,7 @@ int main(int argc,char **argv) {
  d=(drone_state_t){.x=10,.y=-3,.z=2,.heading=.4,.last_pos_ms=1000,.last_att_ms=1000,.last_hb_ms=1000};
  if(scenario==8) d.x=NAN;
  experiment_init();
- request=(experiment_request_t){.id=22,.mode=(scenario==1||scenario==10)?1:(scenario==11?3:2),.width=2,.length=3,.altitude=.5,.speed=.3};
+ request=(experiment_request_t){.id=22,.mode=(scenario==1||scenario==10||scenario==13)?1:(scenario==11?3:2),.width=2,.length=3,.altitude=.5,.speed=.3};
  assert(experiment_submit(&request));
  if(!setjmp(finished)) experiment_task(NULL);
  experiment_status_t status=experiment_status();
@@ -149,19 +160,22 @@ int main(int argc,char **argv) {
    assert(status.phase==EXP_PILOT_TAKEOVER && land_count==1 && d.armed);
  } else if(scenario==5) {
    assert(status.phase==EXP_ABORT && arm_count==0);
+ } else if(scenario==13) {
+   assert(status.phase==EXP_DONE && force_count>=1 && !d.armed && fabsf(d.z-2.0f)<1e-3f);
  }
+ if(scenario!=13) assert(force_count==0);
  puts("onboard simulation passed");
  return 0;
 }
 ''')
     binary=tmp_path/'mission'
     subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Wno-unused-variable',
-        '-DCONFIG_EXPERIMENT_MISSION_ENABLED=1','-DCONFIG_BENCH_MODE=0',
+        '-DCONFIG_EXPERIMENT_MISSION_ENABLED=1','-DCONFIG_BENCH_MODE=0','-DCONFIG_EXPERIMENT_TOUCHDOWN_DISARM=1',
         f'-DCONFIG_EXPERIMENT_WITHOUT_TOF={int(without_tof)}',
         f'-DCONFIG_EXPERIMENT_OBSTACLE_ABORT={int(obstacle_abort)}',
         '-I',str(tmp_path),'-I',str(ROOT/'main'),str(mission),str(simulator),
         str(ROOT/'main/experiment_plan.c'),'-lm','-o',str(binary)],check=True)
-    for scenario in range(13):
+    for scenario in range(14):
         subprocess.run([str(binary),str(scenario)],check=True)
 
 
@@ -196,3 +210,74 @@ int main(void) {
     assert corners == corners[:4] * 4
     assert MODE_CODES['square-laps'] == 4
     assert [tuple(map(float, p)) for p in mission_waypoints('square-laps', 2, 2)] == fw
+
+
+def test_square_laps_count_is_per_mission(tmp_path):
+    """The lap count sent with the mission (CMD_EXPERIMENT byte 23) sets the
+    waypoints; 0 means the default; firmware and laptop preview agree."""
+    from experiment_protocol import mission_waypoints, build_experiment
+    harness = tmp_path / 'h.c'
+    harness.write_text(r'''
+#include <stdio.h>
+#include "experiment_plan.h"
+int main(void) {
+    unsigned laps[] = {2, 0, 99};
+    for (int k = 0; k < 3; k++) {
+        experiment_set_square_laps(laps[k]);
+        unsigned n = experiment_waypoint_count(4);
+        printf("%u", n);
+        for (unsigned i = 0; i < n; i++) {
+            experiment_xy_t p = experiment_waypoint(4, i, 5.0f, 3.0f);
+            printf(" %.3f %.3f", p.x, p.y);
+        }
+        printf("\n");
+    }
+    return 0;
+}
+''')
+    exe = tmp_path / 'h'
+    subprocess.run(['cc', '-I', str(ROOT / 'main'), str(harness), str(ROOT / 'main/experiment_plan.c'),
+                    '-lm', '-o', str(exe)], check=True)
+    out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split('\n')
+    two = list(map(float, out[0].split()))
+    assert int(two[0]) == 10
+    fw = [(two[1 + 2 * i], two[2 + 2 * i]) for i in range(10)]
+    assert [tuple(map(float, p)) for p in mission_waypoints('square-laps', 3, 5, 2)] == fw
+    assert int(out[1].split()[0]) == 18          # 0 -> default 4 laps
+    assert int(out[2].split()[0]) == 2 + 4 * 10  # clamped to the maximum
+    assert len(build_experiment(1, 'square-laps', 3, 5, .5, .3)) == 23
+    command = build_experiment(1, 'square-laps', 3, 5, .5, .3, laps=2)
+    assert len(command) == 24 and command[23] == 2
+
+
+def test_corner_laps_waypoints(tmp_path):
+    """Mode 5: mode 4's rectangle with takeoff at its back-left corner; firmware
+    and laptop preview agree, every lap ends at home, and the mission ends there."""
+    from experiment_protocol import mission_waypoints, MODE_CODES, build_experiment
+    harness = tmp_path / 'h.c'
+    harness.write_text(r'''
+#include <stdio.h>
+#include "experiment_plan.h"
+int main(void) {
+    experiment_set_square_laps(2);
+    unsigned n = experiment_waypoint_count(5);
+    printf("%u", n);
+    for (unsigned i = 0; i < n; i++) {
+        experiment_xy_t p = experiment_waypoint(5, i, 5.0f, 3.0f);
+        printf(" %.3f %.3f", p.x, p.y);
+    }
+    printf("\n");
+    return 0;
+}
+''')
+    exe = tmp_path / 'h'
+    subprocess.run(['cc', '-I', str(ROOT / 'main'), str(harness), str(ROOT / 'main/experiment_plan.c'),
+                    '-lm', '-o', str(exe)], check=True)
+    v = list(map(float, subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()))
+    n = int(v[0])
+    fw = [(v[1 + 2 * i], v[2 + 2 * i]) for i in range(n)]
+    assert n == 9
+    assert fw == [(0, 0), (5, 0), (5, 3), (0, 3), (0, 0), (5, 0), (5, 3), (0, 3), (0, 0)]
+    assert [tuple(map(float, p)) for p in mission_waypoints('corner-laps', 3, 5, 2)] == fw
+    assert MODE_CODES['corner-laps'] == 5
+    assert build_experiment(1, 'corner-laps', 3, 5, .5, .3, laps=2)[2] == 5

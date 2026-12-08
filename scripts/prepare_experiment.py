@@ -18,6 +18,13 @@ def main():
                     help='Onboard localisation against the map in maps/ (applies config/sdkconfig.<method>); '
                          'sends VISION_POSITION_ESTIMATE to PX4 and uploads a log after landing to '
                          'laptop/localisation/loc_receive.py. Needs a ToF profile; not with --slam')
+    ap.add_argument('--loc-map',
+                    help='Map prefix in maps/ for --loc (default run11: the SLAM map; room: the tape-measured '
+                         'room from laptop/localisation/measured_map.py). The start box pose stays CONFIG_LOC_START_*')
+    ap.add_argument('--loc-start',nargs=2,type=float,metavar=('FWD','RIGHT'),
+                    help='Start box moved FWD m forward / RIGHT m right of the run 11 start box '
+                         '(maps/room_measured.json start_box_in_map); sets CONFIG_LOC_START_*. '
+                         'e.g. 0 -1.5 for a box 1.5 m to the left')
     ap.add_argument('--slam-interval-ms',type=int,
                     help='NanoSLAM pose interval (default 1500). The graph holds 64 poses, so '
                          'flights longer than ~90 s need e.g. 2000')
@@ -53,7 +60,7 @@ def main():
     for line in secrets_file.read_text().splitlines():
         if line.startswith('CONFIG_') and '=' in line:
             key,value=line.split('=',1); secrets[key]=value
-    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-loc-"+args.loc if args.loc else ""}{"-"+args.name if args.name else ""}'
+    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-loc-"+args.loc if args.loc else ""}{"-"+args.loc_map if args.loc and args.loc_map else ""}{"-start" if args.loc and args.loc_start else ""}{"-"+args.name if args.name else ""}'
     directory.mkdir(parents=True,exist_ok=True)
     config=directory/'sdkconfig'
     # Start with the local working hardware/network settings; never print credentials.
@@ -83,6 +90,20 @@ def main():
             line=line.strip()
             if line.startswith('CONFIG_') and '=' in line: fragment[line.split('=',1)[0]]=line
             elif line.startswith('# CONFIG_') and line.endswith(' is not set'): fragment[line[2:-11]]=line
+        if args.loc_start:
+            import json, math
+            sb=json.loads((ROOT/'maps'/'room_measured.json').read_text())['start_box_in_map']
+            yaw=math.radians(sb['yaw_deg']); fw,rt=args.loc_start
+            x=sb['x']+math.cos(yaw)*fw-math.sin(yaw)*rt; y=sb['y']+math.sin(yaw)*fw+math.cos(yaw)*rt
+            fragment['CONFIG_LOC_START_X_MM']=f'CONFIG_LOC_START_X_MM={round(x*1000)}'
+            fragment['CONFIG_LOC_START_Y_MM']=f'CONFIG_LOC_START_Y_MM={round(y*1000)}'
+            fragment['CONFIG_LOC_START_YAW_CDEG']=f'CONFIG_LOC_START_YAW_CDEG={round(sb["yaw_deg"]*100)}'
+            print(f'start box {fw:+.2f} m forward, {rt:+.2f} m right of run 11\'s: map ({x:.3f}, {y:.3f}), {sb["yaw_deg"]:.2f} deg')
+        if args.loc_map:
+            kind={'ndt':'ndt','icp':'icp','mcl':'field5','amcl':'field5'}[args.loc]
+            blob=f'{args.loc_map}_{kind}.bin'
+            if not (ROOT/'maps'/blob).exists(): sys.exit(f'maps/{blob} not found')
+            fragment['CONFIG_LOC_MAP_FILE']=f'CONFIG_LOC_MAP_FILE="{blob}"'
         lines=[line for line in lines if not any(line.startswith(k+'=') or line==f'# {k} is not set' for k in fragment)]
         lines += list(fragment.values())
     # Credentials last, so they replace the empty values in the tracked sdkconfig.

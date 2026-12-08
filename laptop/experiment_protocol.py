@@ -66,10 +66,11 @@ def decode_native(data: bytes) -> NativeFrame | None:
 
 # Firmware mission codes (main/experiment_task.h). 'rectangle-centred' takes
 # off at the middle of the bottom (south) edge and needs firmware with mode 3.
-MODE_CODES={'takeoff-land':1,'rectangle':2,'rectangle-centred':3,'square-laps':4}
-SQUARE_LAPS=4  # EXPERIMENT_SQUARE_LAPS in main/experiment_plan.h
+MODE_CODES={'takeoff-land':1,'rectangle':2,'rectangle-centred':3,'square-laps':4,'corner-laps':5}
+SQUARE_LAPS=4  # EXPERIMENT_SQUARE_LAPS in main/experiment_plan.h (default)
+SQUARE_LAPS_MAX=10  # EXPERIMENT_SQUARE_LAPS_MAX
 
-def mission_waypoints(mode: str, width=1., length=1.):
+def mission_waypoints(mode: str, width=1., length=1., laps=SQUARE_LAPS):
     """(forward, right) waypoints relative to the drone's nose at takeoff, as
     experiment_waypoint() in main/experiment_plan.c defines them; the firmware
     rotates them by PX4's takeoff heading. First = takeoff, last = landing."""
@@ -80,12 +81,21 @@ def mission_waypoints(mode: str, width=1., length=1.):
         return [(0,0),(0,-h),(length,-h),(length,h),(0,h),(0,0)]
     if mode=='square-laps':
         h=width/2
-        return [(0,0)]+[(0,-h),(length,-h),(length,h),(0,h)]*SQUARE_LAPS+[(0,0)]
+        return [(0,0)]+[(0,-h),(length,-h),(length,h),(0,h)]*laps+[(0,0)]
+    if mode=='corner-laps':   # takeoff at the back-left corner
+        return [(0,0)]+[(length,0),(length,width),(0,width),(0,0)]*laps
     return [(0,0)]
 
-def build_experiment(mission_id: int, mode: str, width=1., length=1., altitude=.5, speed=.3):
+def build_experiment(mission_id: int, mode: str, width=1., length=1., altitude=.5, speed=.3, laps=None):
+    """laps (square-laps only): appended as byte 23; None sends the 23-byte
+    command, which flies the firmware default (SQUARE_LAPS)."""
     if not 0<mission_id<2**32 or mode not in MODE_CODES:
         raise ValueError('Invalid mission ID or mode')
+    if laps is not None and mode not in ('square-laps','corner-laps'):
+        raise ValueError('laps only for square-laps / corner-laps')
+    if laps is not None and not 1<=laps<=SQUARE_LAPS_MAX:
+        raise ValueError('laps outside firmware limits')
     for value,low,high in ((width,.2,10),(length,.2,10),(altitude,.3,2),(speed,.05,.5)):
         if not math.isfinite(value) or not low<=value<=high: raise ValueError('Mission parameters outside firmware limits')
-    return COMMAND.pack(2,7,MODE_CODES[mode],mission_id,width,length,altitude,speed)
+    command=COMMAND.pack(2,7,MODE_CODES[mode],mission_id,width,length,altitude,speed)
+    return command+bytes([laps]) if laps is not None else command

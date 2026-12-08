@@ -147,6 +147,18 @@ menu "Drone Configuration"
           single noisy ToF zones caused false aborts. ToF freshness, PX4
           telemetry and clock-sync health checks still abort when off.
 
+    config EXPERIMENT_TOUCHDOWN_DISARM
+        bool "Cut the motors at touchdown (forced disarm) during an experiment landing"
+        depends on EXPERIMENT_MISSION_ENABLED
+        default y
+        help
+          After PX4's LAND has started, once EKF2's height is within 3 cm of the
+          takeoff height and the vertical speed is below 5 cm/s for 0.3 s (and at
+          least 1.5 s into the landing), the ESP sends a forced disarm. PX4's own
+          land detector takes over 1 s on Drone 8, during which the near-hover
+          thrust lets it skid ~10 cm on the floor (2026-12-08). While descending
+          the vertical speed is 0.2 m/s, so the check cannot pass in the air.
+
     config TOF_GRID_SIZE
         int "Native ToF grid width (4 or 8)"
         range 4 8

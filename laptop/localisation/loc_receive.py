@@ -256,6 +256,10 @@ def main(argv=None) -> int:
     ap.add_argument('--output', type=Path, default=Path('results/localisation'))
     ap.add_argument('--replay', type=Path, help='packets.bin from an earlier run')
     ap.add_argument('--once', action='store_true', help='stop after one run')
+    ap.add_argument('--drone-ip', default='172.20.10.8',
+                    help='asked at start to re-send its last log (in case this was not running at landing)')
+    ap.add_argument('--cmd-port', type=int, default=5006)
+    ap.add_argument('--no-fetch', action='store_true', help='do not ask the drone to re-send its last log')
     args = ap.parse_args(argv)
     col = Collector(args.output)
     if args.replay:
@@ -266,6 +270,14 @@ def main(argv=None) -> int:
     sock.bind(('0.0.0.0', args.port))
     sock.settimeout(.5)
     print(f'listening on UDP {args.port}; land and disarm to upload')
+    if not args.no_fetch:
+        # CMD_LOC_UPLOAD (main/wifi_task.h): the drone re-sends the last flight's log if it is
+        # on the ground and still holds one; ignored while flying. Runs already saved are skipped.
+        try:
+            sock.sendto(bytes([0x02, 0x08]), (args.drone_ip, args.cmd_port))
+            print(f'asked {args.drone_ip} to re-send its last log (if any)')
+        except OSError as exc:
+            print(f'could not ask the drone for its last log: {exc}')
     try:
         while True:
             try:
