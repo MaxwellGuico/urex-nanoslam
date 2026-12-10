@@ -79,6 +79,8 @@ typedef struct __attribute__((packed)) {
     uint32_t boot_id;
     /* Appended extension 3 (166 bytes): ToF integration time, 0 = ToF off */
     uint8_t tof_integration_ms;
+    /* Appended extension 4 (168 bytes): PX4 battery voltage, mV; 0 = unknown or older than 5 s */
+    uint16_t battery_mv;
 } wifi_telem_pkt_t;
 
 /* 88-byte native frame header, then side*side int16 distances and uint8 statuses.

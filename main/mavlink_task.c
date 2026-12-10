@@ -294,6 +294,7 @@ static void request_pose_streams(void)
                              POSE_STREAM_INTERVAL_US);
     request_message_interval(MAVLINK_MSG_ID_ATTITUDE_QUATERNION,
                              POSE_STREAM_INTERVAL_US);
+    request_message_interval(MAVLINK_MSG_ID_SYS_STATUS, 1000000);   /* battery, 1 Hz */
     ESP_LOGI(TAG, "Requested PX4 position + attitude at %d Hz",
              CONFIG_PX4_POSE_RATE_HZ);
 }
@@ -624,6 +625,17 @@ static void parse_incoming(void)
             s_state.att_boot_ms = aq.time_boot_ms;
             s_state.last_q_ms   = now_ms;
             xSemaphoreGive(s_state_mutex);
+            break;
+        }
+
+        case MAVLINK_MSG_ID_SYS_STATUS: {
+            uint16_t mv = mavlink_msg_sys_status_get_voltage_battery(&msg);
+            if (mv != UINT16_MAX) {   /* UINT16_MAX = PX4 has no reading */
+                xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+                s_state.battery_mv   = mv;
+                s_state.last_batt_ms = now_ms;
+                xSemaphoreGive(s_state_mutex);
+            }
             break;
         }
 

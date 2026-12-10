@@ -77,5 +77,9 @@ def test_tof_integration_extension():
     assert len(raw) == 166
     pkt = parse_telemetry(raw)
     assert (pkt.tof_side, pkt.tof_hz, pkt.tof_integration_ms, pkt.boot_id) == (8, 15, 20, 77)
+    assert pkt.battery_v is None   # 166-byte packet: no battery field
+    full = parse_telemetry(raw + struct.pack("<H", 11870))
+    assert abs(full.battery_v - 11.87) < 1e-9
+    assert parse_telemetry(raw + struct.pack("<H", 0)).battery_v is None
     # 165-byte packets from older firmware have no integration field
     assert parse_telemetry(raw[:165]).tof_integration_ms is None

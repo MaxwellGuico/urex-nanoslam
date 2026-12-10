@@ -76,6 +76,10 @@ typedef struct {
     uint32_t last_pos_ms;
     uint32_t last_att_ms;
     uint32_t last_hb_ms;
+
+    // Battery voltage from SYS_STATUS, mV (0 = not reported yet)
+    uint16_t battery_mv;
+    uint32_t last_batt_ms;
 } drone_state_t;
 
 // ---------------------------------------------------------------------------

@@ -66,6 +66,7 @@ _TELEM_ATT_FMT = "<9fIIB"
 _TELEM_TIMING_FMT = "<QqIIHBBIBBBBI"
 _TELEM_TIMING_SIZE = struct.calcsize(_TELEM_TIMING_FMT)
 _TELEM_TOF_EXT_FMT = "<B"   # appended: ToF integration time (ms), 0 = ToF off
+_TELEM_BATT_FMT = "<H"      # appended after it: PX4 battery voltage (mV), 0 = unknown
 _TELEM_ATT_SIZE = struct.calcsize(_TELEM_ATT_FMT)        # 45 bytes
 
 
@@ -118,6 +119,7 @@ class TelemetryPacket:
     passive: Optional[int] = None
     boot_id: Optional[int] = None
     tof_integration_ms: Optional[int] = None
+    battery_v: Optional[float] = None   # None = older firmware or PX4 not reporting
 
     @property
     def nav_state_name(self) -> str:
@@ -170,6 +172,12 @@ def parse_telemetry(data: bytes) -> Optional[TelemetryPacket]:
     if len(data) >= ext_start + struct.calcsize(_TELEM_TOF_EXT_FMT):
         (tof_integration_ms,) = struct.unpack_from(_TELEM_TOF_EXT_FMT, data, ext_start)
 
+    battery_v = None
+    batt_start = ext_start + struct.calcsize(_TELEM_TOF_EXT_FMT)
+    if len(data) >= batt_start + struct.calcsize(_TELEM_BATT_FMT):
+        (battery_mv,) = struct.unpack_from(_TELEM_BATT_FMT, data, batt_start)
+        battery_v = battery_mv / 1000.0 if battery_mv else None
+
     return TelemetryPacket(
         drone_id    = drone_id,
         ned_x       = ned_x,
@@ -217,6 +225,7 @@ def parse_telemetry(data: bytes) -> Optional[TelemetryPacket]:
         passive = timing[11],
         boot_id = timing[12],
         tof_integration_ms = tof_integration_ms,
+        battery_v = battery_v,
 
     )
 

@@ -27,7 +27,7 @@ static const char *TAG = "wifi";
 static uint32_t s_boot_id;
 _Static_assert(sizeof(wifi_tof_record_header_t)==88, "Native record header changed");
 
-_Static_assert(sizeof(wifi_telem_pkt_t) == 166, "Telemetry wire layout changed");
+_Static_assert(sizeof(wifi_telem_pkt_t) == 168, "Telemetry wire layout changed");
 _Static_assert(sizeof(wifi_tof_debug_pkt_t) == 203, "ToF debug wire layout changed");
 
 /* Cruise altitude for CMD_GOTO — must match CRUISE_ALT_M in main.c */
@@ -429,6 +429,8 @@ void wifi_task(void *arg)
         pkt.px4_hb_age_ms  = telemetry_age_ms(now_ms, drone.last_hb_ms);
         pkt.px4_pos_age_ms = telemetry_age_ms(now_ms, drone.last_pos_ms);
         pkt.px4_att_age_ms = telemetry_age_ms(now_ms, drone.last_att_ms);
+        pkt.battery_mv = (drone.battery_mv && telemetry_age_ms(now_ms, drone.last_batt_ms) < 5000)
+                         ? drone.battery_mv : 0;
         pkt.px4_link_ok = (pkt.px4_hb_age_ms < 2000
                            && pkt.px4_pos_age_ms < 500
                            && pkt.px4_att_age_ms < 500) ? 1 : 0;
