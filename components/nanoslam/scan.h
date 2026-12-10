@@ -35,6 +35,17 @@ _Static_assert(POINTS_IN_SCAN <= ICP_MAX_POINTS, "icp() buffers must hold a full
 #define SCAN_MIN_VALID_MM 300
 /* Beams are ~30 cm wide at 3 m; far readings were the noisiest. */
 #define SCAN_MAX_VALID_MM 2500
+
+/* Distance model. The VL53L5CX reports each zone's distance along the sensor
+ * axis (perpendicular to its face), not along the zone's beam: on a flat board
+ * square to the sensor all 8 columns read the same, where beam lengths would
+ * be 6% longer at the edge columns (bench test 2026-12-10, 0.5-1.5 m, all 8
+ * sensors: edges within -7..+1 mm of the centre). So a point is placed at
+ * (range, range * tan(angle)). 1 restores the old beam-length projection
+ * (range * cos, range * sin), which bends flat walls into arcs; for replays. */
+#ifndef SCAN_RADIAL_RANGE
+#define SCAN_RADIAL_RANGE 0
+#endif
 /* Drop a sensor frame measured this long before the pose it is attached to */
 #define SCAN_MAX_FRAME_AGE_MS 100
 /* ...or if the drone turned more than this (~3 deg, half a column) since then */

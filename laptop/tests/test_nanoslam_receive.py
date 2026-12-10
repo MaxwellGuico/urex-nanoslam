@@ -63,7 +63,8 @@ int main(int argc, char **argv) {
         for (int fr = 0; fr < 5; fr++)
             for (int d = 0; d < 8; d++)
                 for (int c = 0; c < 8; c++) n.frames[fr].dists[d][c] = -1;
-        float range = (3.0f - n.optimised[0]) / cosf(ang);
+        float range = 3.0f - n.optimised[0];   /* axial: distance along the sensor axis */
+        (void)ang;
         for (int fr = 0; fr < 5; fr++) n.frames[fr].dists[0][col] = (short)lrintf(range * 1000.0f);
         /* Tail sensor (facing south) sees nothing within range */
         for (int fr = 0; fr < 5; fr++) n.frames[fr].dists[4][col] = SCAN_NO_TARGET;
@@ -147,8 +148,7 @@ def test_upload_round_trip_builds_map(packets, tmp_path):
         clear_ids = result['clear_scan_ids']
         assert result['clear_origins'].shape == clear.shape
     assert len(clear) == 4 * 5 and len(clear_ids) == len(clear)
-    assert np.allclose(np.hypot(clear[:, 0], clear[:, 1]), 2.5, atol=1e-3)
-    assert np.all(clear[:, 0] < -2.4)                          # behind the drone (FLU x < 0)
+    assert np.allclose(clear[:, 0], -2.5, atol=1e-3)           # 2.5 m along the tail sensor's axis (behind, FLU x < 0)
     with np.load(run_dir / 'map' / 'occupancy.npz') as occ:
         o, res = occ['origin'], float(occ['resolution'])
         # North 0.0 is 0.8-1.7 m behind every node, so all 4 scans clear it;
