@@ -147,9 +147,41 @@ trajectory, points, ICP constraints), `map/` (Nav2 `map.pgm` + `map.yaml`, optim
 `packets.bin` (`--replay` rebuilds a run). To fly it, prepare a build with
 `scripts/prepare_experiment.py --stage <stage> --profile 8x8_15 --slam`.
 
+### ETH-style options: SLAM feeds PX4, bake-and-clear
+
+Two build flags bring the onboard loop closer to ETH NanoSLAM (`ETH-PBL/NanoSLAM`). Both are
+off by default.
+
+- `--slam-ekf2-feedback`: at every mission hold the drone runs an optimiser pass, then moves
+  PX4's position onto SLAM's, as ETH re-initialises the Crazyflie Kalman filter after each
+  optimisation. PX4 has no "reset to pose" command, so the ESP sends a short `ODOMETRY` burst
+  that EKF2 resets to (vision position fusion starting without GPS), and EKF2 then goes back to
+  flow alone. The step is removed from SLAM's odometry so it is not counted twice. Corrections
+  above 30 cm are clipped (`--slam-feedback-max-cm`), and those under 5 cm are skipped. The drone
+  then flies back onto the waypoint in the corrected frame and holds for another 3 s. Details
+  are in `main/ekf2_feedback.h`.
+  **PX4 must have `EKF2_EV_CTRL = 1`** (horizontal position only). With 0, PX4 ignores the
+  burst, logs "not applied", and the mission carries on uncorrected.
+- `--slam-bake`: after each committed pass, the poses become fixed history and their ICP
+  constraints are retired (ETH clears its constraints after each optimisation). Later passes
+  only match the poses recorded since. Without it, every pass rebuilds the whole graph.
+
+With feedback on, each hold is about 4 s longer, so use `--slam-interval-ms 2000` to keep the
+64-pose graph from filling up. For example, a 2 m × 2 m square:
+
+```bash
+python3 scripts/prepare_experiment.py --stage rectangle --profile 8x8_15 --slam \
+    --slam-interval-ms 2000 --slam-ekf2-feedback --slam-bake --name eth-feedback-bake --build
+python3 laptop/run_experiment.py --mode rectangle --width 2 --length 2 --execute
+```
+
+The laptop map's raw trajectory is still the jump-free odometry, which excludes the pushed
+corrections. Its "PX4" error is therefore the uncorrected one, comparable with earlier flights.
+
 Host tests (no hardware):
 
 ```bash
+python3 -m pytest -q laptop/tests/test_ekf2_feedback.py
 cmake -S components/nanoslam -B /tmp/nanoslam-build
 cmake --build /tmp/nanoslam-build
 ctest --test-dir /tmp/nanoslam-build --output-on-failure

@@ -618,6 +618,104 @@ static void test_repeated_passes_do_not_compound(void) {
     assert(moved < 0.01f);
 }
 
+/* Bake-and-clear (ETH style): optimise part-way through the loop, commit and
+ * bake, record the rest re-anchored like slam_bridge does, optimise again.
+ * The second pass must only try ICP for the new poses, still close the loop,
+ * export the retired constraints, and a pass with nothing new must not move
+ * the baked poses. */
+static void test_bake_and_clear(void) {
+    slam_set_icp_method(SLAM_ICP_POINT_TO_LINE);
+    scan_set_columns(8);
+    float sensor_yaw[SCAN_NUM_DIRS];
+    for (int k = 0; k < SCAN_NUM_DIRS; k++) sensor_yaw[k] = -DEG(45 * k);
+    scan_set_geometry(sensor_yaw, 0.0f);
+    assert(slam_graph_init());
+    slam_graph_reset();
+    slam_set_bake_and_clear(true);
+
+    static const float way[][2] = {{0.8f, 0.8f}, {2.2f, 0.8f}, {2.2f, 1.7f}, {0.8f, 1.7f}, {0.8f, 0.8f}};
+    static float truth[GRAPH_MAX_POSES][3], odom[GRAPH_MAX_POSES][3];
+    int n = 0;
+    for (int leg = 0; leg < 4; leg++) {
+        float len = hypotf(way[leg + 1][0] - way[leg][0], way[leg + 1][1] - way[leg][1]);
+        int steps = (int)ceilf(len / 0.35f);
+        for (int s = 0; s < steps; s++) {
+            float u = (float)s / (float)steps;
+            truth[n][0] = way[leg][0] + u * (way[leg + 1][0] - way[leg][0]);
+            truth[n][1] = way[leg][1] + u * (way[leg + 1][1] - way[leg][1]);
+            truth[n][2] = DEG(10);
+            n++;
+        }
+    }
+    truth[n][0] = way[4][0]; truth[n][1] = way[4][1]; truth[n][2] = DEG(10); n++;
+    memcpy(odom[0], truth[0], sizeof(odom[0]));
+    for (int i = 1; i < n; i++) {
+        float z[3];
+        measurement_from_poses(truth[i - 1], truth[i], z);
+        z[0] *= 1.04f; z[1] *= 1.04f; z[2] += DEG(0.05);
+        compose(odom[i - 1], z, odom[i]);
+    }
+
+    static scan_t sc;
+    static float poses[GRAPH_MAX_POSES][3];
+    slam_report_t rep;
+    const int k = n / 2;
+    for (int i = 0; i < k; i++) {
+        synth_scan(truth[i], sensor_yaw, &sc);
+        slam_pose_t p = {odom[i][0], odom[i][1], odom[i][2]};
+        assert(slam_graph_add(&p, &p, &sc) == i);
+    }
+    assert(slam_optimize(poses, &rep) == (size_t)k && rep.solved);
+    assert(rep.sequential_attempts == (uint16_t)(k - 1));
+    slam_commit_poses(poses, (size_t)k);
+    slam_bake((size_t)k);
+    assert(slam_baked_count() == (size_t)k);
+    const constraint *cons; const uint8_t *kinds;
+    const size_t retired = slam_last_constraints(&cons, &kinds);
+    assert(retired > 0);
+
+    /* Later poses arrive re-anchored on the newest optimised pose */
+    const float sx = poses[k - 1][0] - odom[k - 1][0], sy = poses[k - 1][1] - odom[k - 1][1];
+    for (int i = k; i < n; i++) {
+        synth_scan(truth[i], sensor_yaw, &sc);
+        slam_pose_t est = {odom[i][0] + sx, odom[i][1] + sy, odom[i][2]};
+        slam_pose_t raw = {odom[i][0], odom[i][1], odom[i][2]};
+        assert(slam_graph_add(&est, &raw, &sc) == i);
+    }
+    assert(slam_optimize(poses, &rep) == (size_t)n && rep.solved);
+    printf("bake-and-clear: %d poses (%d baked), pass 2 seq %u/%u loop %u/%u, %u retired\n",
+           n, k, rep.sequential_accepted, rep.sequential_attempts, rep.loop_accepted,
+           rep.loop_attempts, (unsigned)retired);
+    assert(rep.sequential_attempts == (uint16_t)(n - k));   /* only new poses */
+    assert(rep.loop_accepted > 0);                          /* still closes the loop */
+    assert(slam_last_constraints(&cons, &kinds) > retired); /* retired kept for export */
+    float err_before = 0, err_after = 0;
+    for (int i = 0; i < n; i++) {
+        err_before += hypotf(odom[i][0] - truth[i][0], odom[i][1] - truth[i][1]);
+        err_after += hypotf(poses[i][0] - truth[i][0], poses[i][1] - truth[i][1]);
+    }
+    printf("bake-and-clear: mean error %.3f -> %.3f m, end %.3f -> %.3f m\n",
+           err_before / n, err_after / n,
+           hypotf(odom[n - 1][0] - truth[n - 1][0], odom[n - 1][1] - truth[n - 1][1]),
+           hypotf(poses[n - 1][0] - truth[n - 1][0], poses[n - 1][1] - truth[n - 1][1]));
+    assert(err_after < err_before);
+    slam_commit_poses(poses, (size_t)n);
+    slam_bake((size_t)n);
+
+    static float again[GRAPH_MAX_POSES][3];
+    assert(slam_optimize(again, &rep) == (size_t)n && rep.solved);
+    assert(rep.sequential_attempts == 0 && rep.loop_attempts == 0);
+    float moved = 0;
+    for (int i = 0; i < n; i++) moved = fmaxf(moved, hypotf(again[i][0] - poses[i][0], again[i][1] - poses[i][1]));
+    printf("bake-and-clear: pass with nothing new moved poses by at most %.4f m\n", moved);
+    assert(moved < 0.01f);
+
+    /* Off again, and a new run forgets everything */
+    slam_set_bake_and_clear(false);
+    assert(slam_baked_count() == 0);
+    slam_graph_reset();
+}
+
 int main(void) {
     test_icp_recovers_transform_on_scattered_points();
     test_sequential_constraints_combine_with_odometry();
@@ -640,6 +738,8 @@ int main(void) {
     test_run16_heading_follows_px4();
     test_end_to_end_room_loop_at(SLAM_ICP_POINT_TO_LINE, 8, 80.0f);
     test_end_to_end_room_loop_at(SLAM_ICP_POINT_TO_POINT, 8, 80.0f);
+    test_bake_and_clear();
+    test_repeated_passes_do_not_compound();   /* whole-graph mode unaffected */
     printf("nanoslam tests passed; scan_t=%u B, sparseMatrix=%u B\n",
            (unsigned)sizeof(scan_t), (unsigned)sizeof(sparseMatrix));
     return 0;

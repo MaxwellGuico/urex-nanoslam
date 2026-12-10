@@ -11,6 +11,21 @@
 #include "freertos/semphr.h"
 #include <math.h>
 #include <string.h>
+/* SLAM -> EKF2 feedback at holds (ekf2_feedback.h), ETH NanoSLAM style: stop,
+ * optimise, correct the estimator, carry on. */
+#if defined(CONFIG_NANOSLAM_ENABLED) && CONFIG_NANOSLAM_ENABLED && \
+    defined(CONFIG_NANOSLAM_EKF2_FEEDBACK) && CONFIG_NANOSLAM_EKF2_FEEDBACK
+#define SLAM_FEEDBACK 1
+#include "slam_bridge.h"
+#else
+#define SLAM_FEEDBACK 0
+#endif
+/* Hold steady this long before asking for a pass; give up waiting for the
+ * pass / PX4 after these. */
+#define FB_SETTLE_MS     500U
+#define FB_PASS_WAIT_MS  8000U
+#define FB_RESET_WAIT_MS 2500U
+typedef enum { FB_IDLE, FB_WAIT_PASS, FB_WAIT_RESET, FB_DONE } feedback_t;
 static QueueHandle_t s_requests;
 static SemaphoreHandle_t s_mutex;
 static experiment_status_t s_status;
@@ -96,6 +111,10 @@ void experiment_task(void *arg)
         float command_z=home.z;
         experiment_xy_t command={0,0};
         bool aborted=false, was_armed=false, land_engaged=false;
+        feedback_t fb=SLAM_FEEDBACK?FB_IDLE:FB_DONE;
+#if SLAM_FEEDBACK
+        uint32_t fb_began=0, fb_seq=0;
+#endif
         phase(stage,corner);
         for (;;) {
             vTaskDelay(pdMS_TO_TICKS(20));
@@ -163,13 +182,32 @@ void experiment_task(void *arg)
                             fabsf(d.z-target_z)<=0.1f && fabsf(d.vz)<=0.08f;
                 if (!stable) settled=0;
                 else if (!settled) settled=now;
-                if (settled && now-settled>=3000) {
-                    settled=0;
+#if SLAM_FEEDBACK
+                /* Once steady: optimise, then move PX4 onto SLAM's pose. PX4
+                 * steps, the drone flies back onto the waypoint in the
+                 * corrected frame, and the 3 s hold restarts from there. */
+                if (fb==FB_IDLE && settled && now-settled>=FB_SETTLE_MS) {
+                    fb=slam_bridge_request_pass(&fb_seq)?FB_WAIT_PASS:FB_DONE; fb_began=now;
+                } else if (fb==FB_WAIT_PASS &&
+                           (slam_bridge_pass_done(fb_seq) || now-fb_began>FB_PASS_WAIT_MS)) {
+                    float dx,dy;
+                    fb=(slam_bridge_px4_correction(&dx,&dy) && mavlink_request_position_reset(dx,dy))
+                       ?FB_WAIT_RESET:FB_DONE;
+                    fb_began=now;
+                } else if (fb==FB_WAIT_RESET) {
+                    mavlink_pos_reset_state_t r=mavlink_position_reset_state();
+                    if (r==POS_RESET_APPLIED || r==POS_RESET_FAILED || now-fb_began>FB_RESET_WAIT_MS) {
+                        fb=FB_DONE; settled=0;
+                    }
+                }
+#endif
+                if (settled && fb==FB_DONE && now-settled>=3000) {
+                    settled=0; fb=SLAM_FEEDBACK?FB_IDLE:FB_DONE;
                     if (corner+1u>=experiment_waypoint_count(request.mode)) {
                         stage=EXP_LAND; last_action=0;
                     } else { ++corner; stage=EXP_LEG; }
                     began=now; phase(stage,corner);
-                } else if (now-began>30000) { aborted=true; stage=EXP_LAND; began=now; last_action=0; phase(stage,corner); }
+                } else if (now-began>(SLAM_FEEDBACK?45000u:30000u)) { aborted=true; stage=EXP_LAND; began=now; last_action=0; phase(stage,corner); }
             }
             if (stage==EXP_LEG) {
                 experiment_xy_t goal=experiment_rotate(

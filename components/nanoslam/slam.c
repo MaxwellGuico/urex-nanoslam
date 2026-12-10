@@ -66,6 +66,11 @@ static constraint s_constraints[SLAM_MAX_CONSTRAINTS];
 static uint8_t s_kinds[SLAM_MAX_CONSTRAINTS];
 static size_t s_num_constraints;
 
+/* Bake-and-clear state (slam_set_bake_and_clear) */
+static bool s_bake;
+static size_t s_baked;     /* poses 0..s_baked-1 are baked */
+static size_t s_retired;   /* s_constraints[0..s_retired-1] belong to baked passes */
+
 static float wrap_pi(float a) {
     while (a > (float)M_PI) a -= 2.0f * (float)M_PI;
     while (a < -(float)M_PI) a += 2.0f * (float)M_PI;
@@ -226,12 +231,16 @@ size_t slam_optimize(float poses[GRAPH_MAX_POSES][3], slam_report_t *report) {
         poses[i][2] = p.yaw;
     }
 
-    s_num_constraints = 0;
+    /* Bake-and-clear keeps retired constraints for export only; attempts
+     * from a pass that was not committed are dropped and retried. */
+    const size_t baked = s_bake ? (s_baked < total_poses ? s_baked : total_poses) : 0;
+    s_num_constraints = s_bake ? s_retired : 0;
+    const size_t first_new = s_num_constraints;
     memset(s_line_rejects, 0, sizeof(s_line_rejects));
 
     /* 1. Sequential ICP between consecutive poses (refines the odometry
      *    backbone). */
-    for (size_t i = 1; i < total_poses && s_num_constraints < SLAM_MAX_CONSTRAINTS; i++) {
+    for (size_t i = baked > 1 ? baked : 1; i < total_poses && s_num_constraints < SLAM_MAX_CONSTRAINTS; i++) {
         rep.sequential_attempts++;
         if (try_constraint(poses, i - 1, i, SLAM_CONSTRAINT_SEQUENTIAL)) {
             rep.sequential_accepted++;
@@ -241,7 +250,8 @@ size_t slam_optimize(float poses[GRAPH_MAX_POSES][3], slam_report_t *report) {
     /* 2. Loop closures for non-adjacent poses. One constraint per pose,
      *    against its closest earlier pose: accepting every nearby pair let
      *    dozens of 20x-weighted constraints overpower odometry. */
-    for (size_t i = LOOP_MIN_NODE_GAP; i < total_poses && s_num_constraints < SLAM_MAX_CONSTRAINTS; i++) {
+    for (size_t i = baked > LOOP_MIN_NODE_GAP ? baked : LOOP_MIN_NODE_GAP;
+         i < total_poses && s_num_constraints < SLAM_MAX_CONSTRAINTS; i++) {
         int best_j = -1;
         float best_dist = LOOP_MAX_DIST_M;
         for (size_t j = 0; j + LOOP_MIN_NODE_GAP <= i; j++) {
@@ -262,8 +272,8 @@ size_t slam_optimize(float poses[GRAPH_MAX_POSES][3], slam_report_t *report) {
     uint64_t t_solve_us = NS_NOW_US();
     rep.icp_ms = (uint32_t)((t_solve_us - t_start_us) / 1000u);
 
-    NS_LOGI(TAG, "Running LS-SLAM on %d poses with %d constraints (seq %u/%u, loop %u/%u)",
-            (int)total_poses, (int)s_num_constraints,
+    NS_LOGI(TAG, "Running LS-SLAM on %d poses (%d baked) with %d constraints (seq %u/%u, loop %u/%u)",
+            (int)total_poses, (int)baked, (int)(s_num_constraints - first_new),
             rep.sequential_accepted, rep.sequential_attempts,
             rep.loop_accepted, rep.loop_attempts);
 
@@ -271,6 +281,12 @@ size_t slam_optimize(float poses[GRAPH_MAX_POSES][3], slam_report_t *report) {
      * estimates: in flight the estimates already contain earlier corrections,
      * which ETH's formulation would count again on every pass. */
     for (size_t i = 1; i < total_poses; i++) {
+        if (i < baked) {
+            /* Both ends baked: their optimised geometry is the prior, as in
+             * ETH, where the odometry is the rewritten pose cloud. */
+            measurement_from_poses(poses[i - 1], poses[i], s_odometry[i - 1].z);
+            continue;
+        }
         slam_pose_t a = {0}, b = {0};
         slam_graph_get_odom(i - 1, &a);
         slam_graph_get_odom(i, &b);
@@ -278,8 +294,8 @@ size_t slam_optimize(float poses[GRAPH_MAX_POSES][3], slam_report_t *report) {
         measurement_from_poses(from, to, s_odometry[i - 1].z);
     }
     ls_slam_set_weights(&s_weights);
-    rep.solved = ls_slam_odometry((float *)poses, s_odometry, NULL, s_constraints,
-                                  (int16_t)total_poses, (int16_t)s_num_constraints);
+    rep.solved = ls_slam_odometry((float *)poses, s_odometry, NULL, s_constraints + first_new,
+                                  (int16_t)total_poses, (int16_t)(s_num_constraints - first_new));
     for (size_t i = 0; i < total_poses; i++) {
         poses[i][2] = wrap_pi(poses[i][2]);
     }
@@ -300,6 +316,26 @@ void slam_commit_poses(const float poses[GRAPH_MAX_POSES][3], size_t n) {
         slam_pose_t p = {poses[i][0], poses[i][1], poses[i][2]};
         slam_graph_set_pose(i, &p);
     }
+}
+
+void slam_set_bake_and_clear(bool on) {
+    s_bake = on;
+    slam_reset_run();
+}
+bool slam_get_bake_and_clear(void) { return s_bake; }
+
+void slam_bake(size_t n) {
+    if (!s_bake) return;
+    s_baked = n;
+    s_retired = s_num_constraints;
+}
+
+size_t slam_baked_count(void) { return s_bake ? s_baked : 0; }
+
+void slam_reset_run(void) {
+    s_baked = 0;
+    s_retired = 0;
+    s_num_constraints = 0;
 }
 
 void slam_set_icp_method(slam_icp_method_t method) { s_icp_method = method; }

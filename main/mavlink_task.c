@@ -1,5 +1,6 @@
 #include "mavlink_task.h"
 #include "experiment_task.h"
+#include "ekf2_feedback.h"
 
 // MAVLink — header-only, common dialect covers everything PX4 needs.
 // Do NOT define MAVLINK_USE_CONVENIENCE_FUNCTIONS — that path requires a
@@ -68,6 +69,16 @@ static uint32_t s_bridge_last_log_ms;
  * LOCAL_POSITION_NED samples is a PX4 estimator reset, not motion. 0.25 m in
  * 50 ms would be 5 m/s of unexplained motion. */
 #define POS_JUMP_MIN_M                0.25f
+
+/* SLAM -> EKF2 reset burst (ekf2_feedback.h). EKF2 starts vision position
+ * fusion (and resets to the measurement) on the second sample less than
+ * 200 ms after the first; later samples cover a lost one. Fusion stops by
+ * itself 400 ms after the last sample. */
+#define EV_BURST_SAMPLES     4
+#define EV_BURST_GAP_MS      50U
+#define EV_MATCH_WINDOW_MS   1500U
+#define EV_POS_VAR_M2        0.01f     /* 0.1 m, = EKF2_EVP_NOISE default */
+#define EV_ATT_VAR_RAD2      1e-4f
 #define POSE_STREAM_REQUEST_RETRY_MS  5000U
 
 // ---------------------------------------------------------------------------
@@ -137,6 +148,16 @@ static int64_t s_timesync_sent_us;
 static uint32_t s_pos_rx_count;
 static uint32_t s_att_rx_count;
 static uint32_t s_hb_rx_count;
+
+/* Requested SLAM reset, guarded by s_state_mutex */
+static struct {
+    mavlink_pos_reset_state_t state;
+    float dx, dy;            /* requested */
+    float rem_x, rem_y;      /* not yet seen in PX4's position */
+    uint8_t sent;
+    uint8_t counter;         /* ODOMETRY reset_counter, one per request */
+    uint32_t last_send_ms;
+} s_reset;
 
 // If no task updates the setpoint for this long, auto-switch to position hold.
 // Protects against nav_task crash leaving a stale velocity command.
@@ -450,6 +471,64 @@ static void send_land(void)
 }
 
 // ---------------------------------------------------------------------------
+// SLAM -> EKF2 reset burst (ekf2_feedback.h)
+// ---------------------------------------------------------------------------
+// One ODOMETRY sample: PX4's own position (extrapolated to now) plus the part
+// of the correction PX4 has not applied yet, in MAV_FRAME_LOCAL_FRD with
+// PX4's own attitude. FRD because EKF2 without a compass never sets
+// yaw_align and drops LOCAL_NED vision data; with PX4's attitude the
+// FRD->EKF rotation it estimates is the identity.
+static void send_reset_sample(uint32_t now_ms)
+{
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    const drone_state_t st = s_state;
+    const float rem_x = s_reset.rem_x, rem_y = s_reset.rem_y;
+    const uint8_t counter = s_reset.counter;
+    xSemaphoreGive(s_state_mutex);
+
+    float mx, my;
+    ekf2_fb_measurement(st.x, st.y, st.vx, st.vy, (float)(now_ms - st.last_pos_ms) / 1000.0f,
+                        rem_x, rem_y, &mx, &my);
+    float pose_cov[21];
+    float vel_cov[21];
+    for (int i = 0; i < 21; i++) { pose_cov[i] = 0.0f; vel_cov[i] = 0.0f; }
+    pose_cov[0] = pose_cov[6] = pose_cov[11] = EV_POS_VAR_M2;        /* x, y, z */
+    pose_cov[15] = pose_cov[18] = pose_cov[20] = EV_ATT_VAR_RAD2;    /* roll, pitch, yaw */
+    vel_cov[0] = NAN;                                                /* no velocity */
+
+    mavlink_message_t msg;
+    mavlink_msg_odometry_pack(OBC_SYSID, OBC_COMPID, &msg,
+                              (uint64_t)esp_timer_get_time(),
+                              MAV_FRAME_LOCAL_FRD, MAV_FRAME_BODY_FRD,
+                              mx, my, st.z, st.q,
+                              NAN, NAN, NAN, NAN, NAN, NAN,
+                              pose_cov, vel_cov, counter,
+                              MAV_ESTIMATOR_TYPE_VISION, 100);
+    send_message(&msg);
+}
+
+static void service_position_reset(uint32_t now_ms)
+{
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    const bool sending = s_reset.state == POS_RESET_SENDING;
+    const uint8_t sent = s_reset.sent;
+    const uint32_t last = s_reset.last_send_ms;
+    if (sending && sent >= EV_BURST_SAMPLES && now_ms - last > EV_MATCH_WINDOW_MS) {
+        s_reset.state = POS_RESET_FAILED;
+        ESP_LOGW(TAG, "SLAM reset N%+.3f E%+.3f not applied by PX4 (is EKF2_EV_CTRL = 1?)",
+                 s_reset.dx, s_reset.dy);
+    }
+    const bool due = sending && sent < EV_BURST_SAMPLES &&
+                     (sent == 0 || now_ms - last >= EV_BURST_GAP_MS);
+    if (due) {
+        s_reset.sent++;
+        s_reset.last_send_ms = now_ms;
+    }
+    xSemaphoreGive(s_state_mutex);
+    if (due) send_reset_sample(now_ms);
+}
+
+// ---------------------------------------------------------------------------
 // Incoming message parser
 // Drains whatever is in the UART RX buffer and updates s_state.
 // ---------------------------------------------------------------------------
@@ -530,8 +609,20 @@ static void parse_incoming(void)
                 if (dt <= 0.0f || dt > 0.5f) dt = 0.05f;
                 float step_x = pos.x - s_state.x, step_y = pos.y - s_state.y;
                 float exp_x = pos.vx * dt, exp_y = pos.vy * dt;
-                float err = hypotf(step_x - exp_x, step_y - exp_y);
-                if (err > POS_JUMP_MIN_M) {
+                float res_x = step_x - exp_x, res_y = step_y - exp_y;
+                float err = hypotf(res_x, res_y);
+                if (s_reset.state == POS_RESET_SENDING &&
+                    ekf2_fb_step_matches(res_x, res_y, s_reset.rem_x, s_reset.rem_y)) {
+                    /* Our own SLAM correction: PX4 now agrees with SLAM, and
+                     * SLAM must not see the step as motion. */
+                    s_state.slam_off_x += res_x;
+                    s_state.slam_off_y += res_y;
+                    s_state.slam_resets_applied++;
+                    s_reset.rem_x = s_reset.rem_y = 0.0f;
+                    s_reset.state = POS_RESET_APPLIED;
+                    ESP_LOGI(TAG, "SLAM reset applied by PX4: step N%+.3f E%+.3f (requested N%+.3f E%+.3f, #%u)",
+                             res_x, res_y, s_reset.dx, s_reset.dy, (unsigned)s_state.slam_resets_applied);
+                } else if (err > POS_JUMP_MIN_M) {
                     s_state.slam_off_x += step_x - exp_x;
                     s_state.slam_off_y += step_y - exp_y;
                     s_state.pos_resets++;
@@ -648,6 +739,7 @@ void mavlink_task_init(void)
     memset(&s_sp,    0, sizeof(s_sp));
     memset(&s_state, 0, sizeof(s_state));
     clock_sync_reset(&s_clock);
+    memset(&s_reset, 0, sizeof(s_reset));
     s_timesync_sent_us=0;
     s_pos_rx_count = 0;
     s_att_rx_count = 0;
@@ -747,6 +839,32 @@ drone_state_t mavlink_get_state(void)
     return copy;
 }
 
+bool mavlink_request_position_reset(float dx, float dy)
+{
+    if (!isfinite(dx) || !isfinite(dy)) return false;
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    bool ok = s_reset.state != POS_RESET_SENDING;
+    if (ok) {
+        s_reset.state = POS_RESET_SENDING;
+        s_reset.dx = s_reset.rem_x = dx;
+        s_reset.dy = s_reset.rem_y = dy;
+        s_reset.sent = 0;
+        s_reset.last_send_ms = 0;
+        s_reset.counter++;
+    }
+    xSemaphoreGive(s_state_mutex);
+    if (ok) ESP_LOGI(TAG, "SLAM reset requested: N%+.3f E%+.3f", dx, dy);
+    return ok;
+}
+
+mavlink_pos_reset_state_t mavlink_position_reset_state(void)
+{
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    mavlink_pos_reset_state_t st = s_reset.state;
+    xSemaphoreGive(s_state_mutex);
+    return st;
+}
+
 bool mavlink_position_valid(void)
 {
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
@@ -844,6 +962,7 @@ void mavlink_task(void *arg)
         bridge_poll_qgc_to_px4();
         parse_incoming();
         bridge_periodic_log(now_ms);
+        service_position_reset((uint32_t)(esp_timer_get_time() / 1000));
 
         // Incoming timestamps are captured inside parse_incoming(). Resample
         // after parsing so a message received across a millisecond boundary

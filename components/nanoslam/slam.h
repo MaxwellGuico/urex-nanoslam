@@ -72,6 +72,23 @@ size_t slam_optimize(float poses[GRAPH_MAX_POSES][3], slam_report_t *report);
 /* Writes poses[0..n-1] back into the graph. */
 void slam_commit_poses(const float poses[GRAPH_MAX_POSES][3], size_t n);
 
+/* Bake-and-clear, as ETH NanoSLAM does after each optimisation
+ * (gap9-app/point-cloud/point_cloud.c: poses rewritten, constr_counter = 0).
+ * Off (default): every pass rebuilds all ICP constraints over the whole graph
+ * and takes every odometry edge from the raw poses.
+ * On: after slam_bake(n), poses 0..n-1 are fixed history. Later passes only
+ * try ICP for poses n onwards (sequential and loop closures against any
+ * earlier pose), take odometry edges between baked poses from their
+ * optimised estimates, and solve with the new constraints only. Retired
+ * constraints are still exported by slam_last_constraints(). */
+void slam_set_bake_and_clear(bool on);
+bool slam_get_bake_and_clear(void);
+/* Call after committing poses 0..n-1 of a pass. No-op when off. */
+void slam_bake(size_t n);
+size_t slam_baked_count(void);
+/* New graph: forget baked poses and retired constraints. */
+void slam_reset_run(void);
+
 /* Static scratch used by slam_optimize (scan copies, point clouds, constraints)
  * plus the ls_slam solver buffers. */
 size_t slam_static_bytes(void);

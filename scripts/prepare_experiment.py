@@ -17,6 +17,14 @@ def main():
     ap.add_argument('--slam-interval-ms',type=int,
                     help='NanoSLAM pose interval (default 1500). The graph holds 64 poses, so '
                          'flights longer than ~90 s need e.g. 2000')
+    ap.add_argument('--slam-bake',action='store_true',
+                    help='NanoSLAM bake-and-clear (ETH style): each committed pass becomes fixed history and '
+                         'its constraints are retired; default keeps and re-optimises the whole graph')
+    ap.add_argument('--slam-ekf2-feedback',action='store_true',
+                    help='At each mission hold, optimise and push SLAM\'s correction into PX4 (needs PX4 '
+                         'EKF2_EV_CTRL=1). See main/ekf2_feedback.h')
+    ap.add_argument('--slam-feedback-max-cm',type=int,
+                    help='Largest PX4 correction per hold (default 30)')
     ap.add_argument('--tof-integration-ms',type=int,
                     help='VL53L5CX integration time (default 5; at most 1000/Hz - 6)')
     ap.add_argument('--name',help='Suffix for the build directory, keeping other builds intact')
@@ -37,6 +45,12 @@ def main():
     side,hz=(8,15) if without_tof else (int(args.profile[0]),int(args.profile.split('_')[1]))
     if args.slam_interval_ms is not None and (not args.slam or not 600<=args.slam_interval_ms<=10000):
         ap.error('--slam-interval-ms needs --slam and must be 600-10000')
+    if (args.slam_bake or args.slam_ekf2_feedback) and not args.slam:
+        ap.error('--slam-bake and --slam-ekf2-feedback need --slam')
+    if args.slam_ekf2_feedback and args.stage not in ('takeoff-land','rectangle'):
+        ap.error('--slam-ekf2-feedback needs a mission stage (takeoff-land or rectangle)')
+    if args.slam_feedback_max_cm is not None and (not args.slam_ekf2_feedback or not 5<=args.slam_feedback_max_cm<=100):
+        ap.error('--slam-feedback-max-cm needs --slam-ekf2-feedback and must be 5-100')
     if args.name and not args.name.replace('-','').replace('_','').isalnum():
         ap.error('--name may only contain letters, digits, - and _')
     directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-"+args.name if args.name else ""}'
@@ -53,6 +67,9 @@ def main():
         'CONFIG_TOF_LEGACY_DEBUG':'n','CONFIG_DATA_TELEM_HZ':'100',
         'CONFIG_PX4_POSE_RATE_HZ':'100',
         **({'CONFIG_NANOSLAM_RECORD_INTERVAL_MS':str(args.slam_interval_ms)} if args.slam_interval_ms else {}),
+        **({'CONFIG_NANOSLAM_BAKE_AND_CLEAR':'y' if args.slam_bake else 'n',
+            'CONFIG_NANOSLAM_EKF2_FEEDBACK':'y' if args.slam_ekf2_feedback else 'n'} if args.slam else {}),
+        **({'CONFIG_NANOSLAM_FEEDBACK_MAX_CM':str(args.slam_feedback_max_cm)} if args.slam_feedback_max_cm else {}),
         **({'CONFIG_TOF_INTEGRATION_MS':str(args.tof_integration_ms)} if args.tof_integration_ms else {}),
         'CONFIG_VL53L5CX_NB_TARGET_PER_ZONE':'1',
         'CONFIG_VL53L5CX_DISABLE_DISTANCE_MM':'n','CONFIG_VL53L5CX_DISABLE_TARGET_STATUS':'n',
@@ -64,7 +81,8 @@ def main():
     lines += [f'# {k} is not set' if v=='n' else f'{k}={v}' for k,v in settings.items()]
     config.write_text('\n'.join(lines)+'\n'); os.chmod(config,0o600)
     label='ToF OFF (no obstacle checks)' if without_tof else f'{side}x{side} {hz} Hz'
-    print(f'Prepared {args.stage}, {label}{", NanoSLAM on" if args.slam else ""}: {config}')
+    extras=''.join([', bake-and-clear' if args.slam_bake else '', ', EKF2 feedback (set PX4 EKF2_EV_CTRL=1)' if args.slam_ekf2_feedback else ''])
+    print(f'Prepared {args.stage}, {label}{", NanoSLAM on" if args.slam else ""}{extras}: {config}')
     if args.build:
         return subprocess.call([str(ROOT/'scripts/idf_logged.sh'),'-B',str(directory),'-D',f'SDKCONFIG={config}','build'],cwd=ROOT)
     return 0

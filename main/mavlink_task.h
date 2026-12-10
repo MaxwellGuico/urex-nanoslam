@@ -43,6 +43,9 @@ typedef struct {
     float slam_x, slam_y;
     float slam_off_x, slam_off_y;
     uint16_t pos_resets;
+    // SLAM corrections pushed into EKF2 and removed from slam_x/y again
+    // (ekf2_feedback.h); not counted in pos_resets.
+    uint16_t slam_resets_applied;
 
     // Velocity in NED frame, m/s (from LOCAL_POSITION_NED)
     float vx, vy, vz;
@@ -134,3 +137,19 @@ bool mavlink_position_valid(void);
 
 
 clock_sync_status_t mavlink_clock_status(void);
+
+// ---------------------------------------------------------------------------
+// SLAM -> EKF2 position reset (ekf2_feedback.h)
+// ---------------------------------------------------------------------------
+typedef enum {
+    POS_RESET_IDLE = 0,
+    POS_RESET_SENDING,   // burst in progress, waiting for PX4's step
+    POS_RESET_APPLIED,   // PX4 stepped by the requested amount
+    POS_RESET_FAILED,    // no matching step (EKF2_EV_CTRL off, link loss, ...)
+} mavlink_pos_reset_state_t;
+
+// Ask PX4 to move its horizontal position by (dx, dy) metres NED with a short
+// ODOMETRY burst. The step is removed from slam_x/y when it arrives. Returns
+// false while a previous request is still in progress. Thread-safe.
+bool mavlink_request_position_reset(float dx, float dy);
+mavlink_pos_reset_state_t mavlink_position_reset_state(void);

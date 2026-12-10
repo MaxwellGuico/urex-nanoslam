@@ -27,6 +27,7 @@
 #include "lwip/sockets.h"
 #include "sdkconfig.h"
 
+#include "ekf2_feedback.h"
 #include "mavlink_task.h"
 #include "scan.h"
 #include "slam.h"
@@ -46,6 +47,20 @@ static const char *TAG = "slam_bridge";
 #ifndef CONFIG_NANOSLAM_ETH_WEIGHTS
 #define CONFIG_NANOSLAM_ETH_WEIGHTS 0
 #endif
+#ifndef CONFIG_NANOSLAM_BAKE_AND_CLEAR
+#define CONFIG_NANOSLAM_BAKE_AND_CLEAR 0
+#endif
+#ifndef CONFIG_NANOSLAM_FEEDBACK_MIN_CM
+#define CONFIG_NANOSLAM_FEEDBACK_MIN_CM 5
+#endif
+#ifdef CONFIG_NANOSLAM_EKF2_FEEDBACK
+#define CONFIG_NANOSLAM_EKF2_FEEDBACK_ON 1
+#else
+#define CONFIG_NANOSLAM_EKF2_FEEDBACK_ON 0
+#endif
+#ifndef CONFIG_NANOSLAM_FEEDBACK_MAX_CM
+#define CONFIG_NANOSLAM_FEEDBACK_MAX_CM 30
+#endif
 
 #define SLAM_PI              3.14159265358979323846f
 #define SLAM_POSE_MAX_AGE_MS 250U
@@ -64,6 +79,12 @@ static float s_raw_poses[GRAPH_MAX_POSES][3];
 /* Optimiser output; one optimisation at a time (s_opt_running) */
 static float s_opt_poses[GRAPH_MAX_POSES][3];
 static volatile bool s_opt_running;
+/* In-flight passes finished this boot, committed or not */
+static volatile uint32_t s_pass_seq;
+/* PX4 position minus jump-free odometry at arming: keeps PX4's frame where it
+ * was at takeoff when SLAM corrections are pushed into it */
+static float s_base_x, s_base_y;
+static volatile bool s_recording;
 static slam_report_t s_last_report;
 static float s_sensor_yaw[SCAN_NUM_DIRS];
 static TaskHandle_t s_slam_task;
@@ -254,6 +275,9 @@ static bool commit_locked(size_t n, float max_shift_m) {
     }
 
     slam_commit_poses(s_opt_poses, n);
+    /* Bake-and-clear (ETH style): these poses become the prior for later
+     * passes and their constraints are retired. No-op otherwise. */
+    slam_bake(n);
 
     se2_t anchor_map = {s_opt_poses[n - 1][0], s_opt_poses[n - 1][1], s_opt_poses[n - 1][2]};
     se2_t anchor_odom = {s_raw_poses[n - 1][0], s_raw_poses[n - 1][1], s_raw_poses[n - 1][2]};
@@ -298,7 +322,12 @@ static void slam_opt_task(void *arg) {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         optimise_and_commit(SLAM_MAX_SHIFT_M);
+        /* Together, so slam_bridge_request_pass() never joins a pass that
+         * has already finished */
+        xSemaphoreTake(s_bridge_mutex, portMAX_DELAY);
+        s_pass_seq++;
         s_opt_running = false;
+        xSemaphoreGive(s_bridge_mutex);
     }
 }
 
@@ -308,6 +337,39 @@ static void maybe_trigger_inflight(void) {
     s_opt_running = true;
     xTaskNotifyGive(s_opt_task);
 #endif
+}
+
+bool slam_bridge_request_pass(uint32_t *seq) {
+    xSemaphoreTake(s_bridge_mutex, portMAX_DELAY);
+    bool ok = s_recording && slam_graph_pose_count() >= 2;
+    if (ok) {
+        /* A pass already running is joined; it finishes as s_pass_seq + 1 */
+        *seq = s_pass_seq + 1;
+        if (!s_opt_running) {
+            s_opt_running = true;
+            xTaskNotifyGive(s_opt_task);
+        }
+    }
+    xSemaphoreGive(s_bridge_mutex);
+    return ok;
+}
+
+bool slam_bridge_pass_done(uint32_t seq) {
+    /* s_pass_seq moves after the commit, so the correction is already set */
+    return (int32_t)(s_pass_seq - seq) >= 0;
+}
+
+bool slam_bridge_px4_correction(float *dx, float *dy) {
+    if (!s_recording) return false;
+    const drone_state_t st = mavlink_get_state();
+    se2_t m = se2_compose(get_corr(), (se2_t){st.slam_x, st.slam_y, st.heading});
+    bool ok = ekf2_fb_correction(m.x, m.y, st.x, st.y, s_base_x, s_base_y,
+                                 (float)CONFIG_NANOSLAM_FEEDBACK_MIN_CM / 100.0f,
+                                 (float)CONFIG_NANOSLAM_FEEDBACK_MAX_CM / 100.0f, dx, dy);
+    ESP_LOGI(TAG, "PX4 correction at N%.2f E%.2f: SLAM N%.2f E%.2f -> %s N%+.3f E%+.3f",
+             st.x, st.y, m.x + s_base_x, m.y + s_base_y, ok ? "push" : "skip",
+             ok ? *dx : 0.0f, ok ? *dy : 0.0f);
+    return ok;
 }
 
 static void wait_for_optimiser(void) {
@@ -323,7 +385,11 @@ static void reset_run(void) {
     wait_for_optimiser();
     xSemaphoreTake(s_bridge_mutex, portMAX_DELAY);
     slam_graph_reset();
+    slam_reset_run();
     s_node_idx = 0;
+    const drone_state_t st = mavlink_get_state();
+    s_base_x = st.x - st.slam_x;
+    s_base_y = st.y - st.slam_y;
     s_run_id = (uint32_t)(esp_timer_get_time() / 1000);
     memset(&s_last_report, 0, sizeof(s_last_report));
     set_corr((se2_t){0.0f, 0.0f, 0.0f});
@@ -543,6 +609,7 @@ void slam_bridge_init(void) {
                                           ? (ls_slam_weights_t)SLAM_WEIGHTS_ETH
                                           : (ls_slam_weights_t)SLAM_WEIGHTS_DEFAULT;
     slam_set_weights(&weights);
+    slam_set_bake_and_clear(CONFIG_NANOSLAM_BAKE_AND_CLEAR);
     s_run_id = (uint32_t)(esp_timer_get_time() / 1000);
     BaseType_t ok = xTaskCreatePinnedToCore(slam_opt_task, "slam_opt", SLAM_OPT_TASK_STACK,
                                             NULL, SLAM_TASK_PRIORITY, &s_opt_task, SLAM_TASK_CORE);
@@ -563,10 +630,12 @@ void slam_task(void *arg) {
                  TOF_NATIVE_SIDE, TOF_NATIVE_SIDE);
         vTaskDelete(NULL);
     }
-    ESP_LOGI(TAG, "NanoSLAM ready: %s ICP, %s weights, ToF %dx%d @ %d Hz, pose every %d ms, "
-                  "in-flight opt every %d poses, upload to %s:%d",
+    ESP_LOGI(TAG, "NanoSLAM ready: %s ICP, %s weights, %s graph, EKF2 feedback %s, ToF %dx%d @ %d Hz, "
+                  "pose every %d ms, in-flight opt every %d poses, upload to %s:%d",
              CONFIG_NANOSLAM_ICP_POINT_TO_LINE ? "point-to-line" : "point-to-point",
              CONFIG_NANOSLAM_ETH_WEIGHTS ? "ETH" : "per-axis",
+             CONFIG_NANOSLAM_BAKE_AND_CLEAR ? "bake-and-clear" : "whole",
+             CONFIG_NANOSLAM_EKF2_FEEDBACK_ON ? "on" : "off",
              TOF_NATIVE_SIDE, TOF_NATIVE_SIDE, TOF_RANGING_FREQ_HZ,
              CONFIG_NANOSLAM_RECORD_INTERVAL_MS, CONFIG_NANOSLAM_INFLIGHT_EVERY_N,
              CONFIG_HOST_IPV4_ADDR, CONFIG_NANOSLAM_UPLOAD_PORT);
@@ -581,9 +650,11 @@ void slam_task(void *arg) {
 
         if (st.armed && !was_armed) {
             reset_run();
+            s_recording = true;
             finished = false;
             last_record_ms = 0;
         } else if (!st.armed && was_armed) {
+            s_recording = false;
             finish_run();
             finished = true;
         }

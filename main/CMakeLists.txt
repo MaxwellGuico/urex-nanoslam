@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "main.c"
         "clock_sync.c"
+        "ekf2_feedback.c"
         "experiment_task.c"
         "experiment_plan.c"
         "mavlink_task.c"

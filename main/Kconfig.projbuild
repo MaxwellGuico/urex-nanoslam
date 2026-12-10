@@ -125,8 +125,8 @@ menu "Drone Configuration"
           Records a pose and a 400 ms ToF scan every NANOSLAM_RECORD_INTERVAL_MS
           while armed, runs ICP + LS-SLAM in the background, and after
           disarming sends the optimised graph to the laptop over Wi-Fi, where
-          laptop/nanoslam_receive.py builds the map. It never sends setpoints
-          and does not feed navigation.
+          laptop/nanoslam_receive.py builds the map. It never sends setpoints;
+          it only feeds PX4 with NANOSLAM_EKF2_FEEDBACK.
 
     config EXPERIMENT_WITHOUT_TOF
         bool "Disable ToF acquisition and obstacle checks for baseline flights"
@@ -287,6 +287,41 @@ menu "Drone Configuration"
           PX4's precise gyro heading is not overridden by noisy ICP headings.
           On: ICP edges get 20x the information of odometry in every axis, as
           in ETH's code. Odometry edges still come from the raw poses.
+
+    config NANOSLAM_BAKE_AND_CLEAR
+        bool "Bake each committed pass in and retire its constraints (ETH style)"
+        depends on NANOSLAM_ENABLED
+        default n
+        help
+          As ETH NanoSLAM after every optimisation: committed poses become
+          fixed history (their optimised geometry is the odometry prior for
+          later passes) and their ICP constraints are retired. Later passes
+          only match poses recorded since. Off: every pass rebuilds all
+          constraints over the whole graph (Max's original behaviour).
+
+    config NANOSLAM_EKF2_FEEDBACK
+        bool "Push SLAM's correction into PX4's EKF2 at each mission hold"
+        depends on NANOSLAM_ENABLED && EXPERIMENT_MISSION_ENABLED
+        default n
+        help
+          At every waypoint hold: run an optimiser pass, then move PX4's
+          position onto SLAM's with a short ODOMETRY burst that EKF2 resets
+          to (as ETH NanoSLAM re-initialises the Crazyflie Kalman filter).
+          The drone then flies back onto the waypoint in the corrected frame.
+          Needs PX4 EKF2_EV_CTRL = 1; with 0 PX4 ignores it and the mission
+          carries on uncorrected. See main/ekf2_feedback.h.
+
+    config NANOSLAM_FEEDBACK_MAX_CM
+        int "Largest PX4 correction per hold (cm)"
+        depends on NANOSLAM_EKF2_FEEDBACK
+        range 5 100
+        default 30
+
+    config NANOSLAM_FEEDBACK_MIN_CM
+        int "Skip PX4 corrections smaller than (cm)"
+        depends on NANOSLAM_EKF2_FEEDBACK
+        range 3 50
+        default 5
 
     config NANOSLAM_UPLOAD_PORT
         int "Laptop UDP port for the post-flight SLAM upload"
