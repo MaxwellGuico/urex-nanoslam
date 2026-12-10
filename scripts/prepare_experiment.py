@@ -30,6 +30,10 @@ def main():
                          'flights longer than ~90 s need e.g. 2000')
     ap.add_argument('--tof-integration-ms',type=int,
                     help='VL53L5CX integration time (default 5; at most 1000/Hz - 6)')
+    ap.add_argument('--tof-debug',action='store_true',
+                    help='Also stream raw 8x8 frames of all sensors to the laptop on UDP 5007 at 10 Hz '
+                         '(CONFIG_TOF_LEGACY_DEBUG) for laptop/tof_heatmap.py and laptop/tof_bench_capture.py; '
+                         'needs --profile 8x8_15')
     ap.add_argument('--name',help='Suffix for the build directory, keeping other builds intact')
     ap.add_argument('--build',action='store_true',help='Build after preparing; source ESP-IDF export.sh first')
     args=ap.parse_args()
@@ -40,6 +44,8 @@ def main():
         ap.error('--profile off requires --stage takeoff-land or rectangle')
     if args.loc and (args.slam or args.profile=='off'):
         ap.error('--loc needs a ToF profile and cannot be combined with --slam')
+    if args.tof_debug and args.profile!='8x8_15':
+        ap.error('--tof-debug needs --profile 8x8_15 (raw frames are only sent for 8x8)')
     if args.slam and args.profile=='off':
         ap.error('--slam needs a ToF profile (8x8_15, 4x4_30 or 4x4_60)')
     if args.tof_integration_ms is not None:
@@ -71,7 +77,7 @@ def main():
         'CONFIG_EXPERIMENT_WITHOUT_TOF':'y' if without_tof else 'n',
         'CONFIG_NANOSLAM_ENABLED':'y' if args.slam else 'n','CONFIG_APRILTAG_CAMERA_ENABLED':'n',
         'CONFIG_TOF_GRID_SIZE':str(side),'CONFIG_TOF_RATE_HZ':str(hz),
-        'CONFIG_TOF_LEGACY_DEBUG':'n','CONFIG_DATA_TELEM_HZ':'100',
+        'CONFIG_TOF_LEGACY_DEBUG':'y' if args.tof_debug else 'n','CONFIG_DATA_TELEM_HZ':'100',
         'CONFIG_PX4_POSE_RATE_HZ':'100',
         **({'CONFIG_NANOSLAM_RECORD_INTERVAL_MS':str(args.slam_interval_ms)} if args.slam_interval_ms else {}),
         **({'CONFIG_TOF_INTEGRATION_MS':str(args.tof_integration_ms)} if args.tof_integration_ms else {}),
