@@ -5,5 +5,5 @@
   "sensor_xy_body_frd_m": [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]],
   "horizontal_fov_deg": 45,
   "column_zero_clockwise": true,
-  "distance_model": "radial"
+  "distance_model": "axial"
 }

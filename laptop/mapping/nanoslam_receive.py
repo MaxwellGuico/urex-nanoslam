@@ -59,6 +59,10 @@ RAM_FIELDS = ('internal_total', 'internal_free_start', 'internal_free_min', 'int
 NUM_FRAMES, NUM_DIRS, NUM_COLS = 5, 8, 8
 MIN_VALID_MM, MAX_VALID_MM = 300, 2500           # SCAN_MIN/MAX_VALID_MM
 SCAN_NO_TARGET = -2                               # scan.h: nothing within MAX_VALID_MM
+# scan.h SCAN_RADIAL_RANGE: the VL53L5CX reports distance along the sensor axis,
+# so a zone's point is (r, r * tan(angle)). True restores the old beam-length
+# projection (r * cos, r * sin), which bends flat walls into arcs.
+RADIAL_RANGE = False
 CLEAR_RANGE_M = MAX_VALID_MM / 1000.0             # free-space length of a no-target beam
 
 assert HDR.size + SUMMARY.size == 132
@@ -191,8 +195,9 @@ def _node_beams(node: dict, yaw_table, offset_m, columns, beam_range):
                 if r is None:
                     continue
                 a = -(columns // 2) * step + step / 2 + col * step
-                px = fx + (r * math.cos(a) + offset_m) * cd - (r * math.sin(a)) * sd
-                py = fy + (r * math.cos(a) + offset_m) * sd + (r * math.sin(a)) * cd
+                fwd, side = (r * math.cos(a), r * math.sin(a)) if RADIAL_RANGE else (r, r * math.tan(a))
+                px = fx + (fwd + offset_m) * cd - side * sd
+                py = fy + (fwd + offset_m) * sd + side * cd
                 for world, out in (((px, py), points), ((ox, oy), origins)):
                     dn, de = world[0] - x, world[1] - y
                     fwd, right = c0 * dn - s0 * de, s0 * dn + c0 * de
