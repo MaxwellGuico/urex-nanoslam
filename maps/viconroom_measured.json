@@ -1,0 +1,182 @@
+{
+  "note": "Vicon room, hand sketch 2026-12-10. Start box = bottom-right corner of the 6 x 7.5 m path, 1.0 m from the right wall and 1.5 m from the bottom wall, nose pointing along the bottom edge (towards the left wall). x = forward (nose), y = right, metres. Room 8.5 x 10.5 m wall to wall. The 111 cm x 18 cm recess in the left wall is not included yet (position along the wall unknown).",
+  "start_box_in_map": {
+    "x": 0.0,
+    "y": 0.0,
+    "yaw_deg": 0.0,
+    "source": "map frame = start box frame"
+  },
+  "path": {
+    "mode": "corner-laps",
+    "length_m": 6.0,
+    "width_m": 7.5,
+    "corners_fwd_right": [
+      [
+        0,
+        0
+      ],
+      [
+        6,
+        0
+      ],
+      [
+        6,
+        7.5
+      ],
+      [
+        0,
+        7.5
+      ],
+      [
+        0,
+        0
+      ]
+    ]
+  },
+  "segments": [
+    {
+      "name": "bottom wall",
+      "p0": [
+        6.9,
+        -1.5
+      ],
+      "p1": [
+        -0.28,
+        -1.5
+      ],
+      "measured": "150 cm below the path"
+    },
+    {
+      "name": "bottom-left corner, step",
+      "p0": [
+        6.9,
+        -1.5
+      ],
+      "p1": [
+        6.9,
+        -0.775
+      ],
+      "measured": "corner 60 x 72.5 cm"
+    },
+    {
+      "name": "bottom-left corner, side",
+      "p0": [
+        7.5,
+        -0.775
+      ],
+      "p1": [
+        6.9,
+        -0.775
+      ],
+      "measured": "corner 60 x 72.5 cm"
+    },
+    {
+      "name": "left wall",
+      "p0": [
+        7.5,
+        -0.775
+      ],
+      "p1": [
+        7.5,
+        8.275
+      ],
+      "measured": "150 cm left of the path; 111 cm x 18 cm recess position NOT YET KNOWN"
+    },
+    {
+      "name": "top-left corner, side",
+      "p0": [
+        7.5,
+        8.275
+      ],
+      "p1": [
+        6.9,
+        8.275
+      ],
+      "measured": "corner 60 x 72.5 cm"
+    },
+    {
+      "name": "top-left corner, step",
+      "p0": [
+        6.9,
+        8.275
+      ],
+      "p1": [
+        6.9,
+        9.0
+      ],
+      "measured": "corner 60 x 72.5 cm"
+    },
+    {
+      "name": "top wall",
+      "p0": [
+        6.9,
+        9.0
+      ],
+      "p1": [
+        -0.285,
+        9.0
+      ],
+      "measured": "150 cm above the path"
+    },
+    {
+      "name": "top-right corner, step",
+      "p0": [
+        -0.285,
+        9.0
+      ],
+      "p1": [
+        -0.285,
+        8.285
+      ],
+      "measured": "corner 71.5 x 71.5 cm"
+    },
+    {
+      "name": "top-right corner, side",
+      "p0": [
+        -0.285,
+        8.285
+      ],
+      "p1": [
+        -1.0,
+        8.285
+      ],
+      "measured": "corner 71.5 x 71.5 cm"
+    },
+    {
+      "name": "right wall",
+      "p0": [
+        -1.0,
+        8.285
+      ],
+      "p1": [
+        -1.0,
+        -0.76
+      ],
+      "measured": "100 cm right of the path"
+    },
+    {
+      "name": "bottom-right corner, side",
+      "p0": [
+        -1.0,
+        -0.76
+      ],
+      "p1": [
+        -0.28,
+        -0.76
+      ],
+      "measured": "corner 72 x 74 cm"
+    },
+    {
+      "name": "bottom-right corner, step",
+      "p0": [
+        -0.28,
+        -0.76
+      ],
+      "p1": [
+        -0.28,
+        -1.5
+      ],
+      "measured": "corner 72 x 74 cm"
+    }
+  ]
+}

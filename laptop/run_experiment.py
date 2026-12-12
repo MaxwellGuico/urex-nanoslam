@@ -216,7 +216,7 @@ def main(argv=None):
     (directory/'run.json').write_text(json.dumps(metadata,indent=2)+'\n')
     stats={'telemetry_packets':0,'tof_packets':0,'malformed_packets':0,'unsynced_tof':0,
            'sensors':{},'outcome':'recording','mission_sent':False}
-    source=args.source; boot=None; began=time.monotonic(); accepted=False; terminal=False
+    source=args.source; other_ids=set(); boot=None; began=time.monotonic(); accepted=False; terminal=False
     send_time=None; last_send=0; last_phase=None; last_print=0
     print(f'Recording to {directory}. Manual mode sends no commands.' if args.mode=='manual' else f'Recording to {directory}; waiting for synchronized PX4 telemetry before starting.')
     loc_rx=start_loc_receiver(args)
@@ -268,7 +268,13 @@ def main(argv=None):
                                 if data[:1]!=b'\x03': stats['malformed_packets']+=1
                                 continue
                             obj=packet or frame
-                            if obj.drone_id!=args.drone_id: continue
+                            if obj.drone_id!=args.drone_id:
+                                if obj.drone_id not in other_ids:
+                                    other_ids.add(obj.drone_id)
+                                    print(f'WARNING: ignoring packets from drone {obj.drone_id} ({ip}): '
+                                          f'not --drone-id {args.drone_id}. Nothing from it is saved; '
+                                          f'restart with --drone-id {obj.drone_id}.', flush=True)
+                                continue
                             if packet is not None and args.profile=='off' and (packet.tof_side,packet.tof_hz)!=(0,0):
                                 raise RuntimeError('Baseline flight requires firmware reporting ToF disabled (0/0)')
                             if packet is not None and packet.tof_side is not None and (packet.tof_side,packet.tof_hz)!=(expected_side,expected_hz):
