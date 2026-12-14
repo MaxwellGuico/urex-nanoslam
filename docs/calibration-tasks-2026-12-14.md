@@ -4,14 +4,25 @@ Drone 8, PX4 v1.16.0 (self-built, MicoAir743v2), 2026-12-14. Do the tasks in thi
 
 Before every PX4 change: **Parameters → Tools → Save to file** into `qgc-params/`, so you can always go back.
 
-| # | Task | Where | Time |
-|---|---|---|---|
-| 1 | Rangefinder | Bench (Vicon room if you can) | ~45 min, **done 2026-12-14** |
-| 2 | Flow scale | Flight | ~30 min |
-| 3 | Board level offsets | Bench + short hover | ~20 min |
-| 4 | Gyro thermal calibration | Bench, cold start | **done 2026-12-14: not needed, don't load** |
-| 5 | Gyro filters (notch) | Hover + log review | ~45 min |
-| 6 | VL53L5CX sharpener | Bench | ~45 min |
+| # | Task | Where | Time | Status (end of 2026-12-14) |
+|---|---|---|---|---|
+| 1 | Rangefinder | Bench (Vicon room if you can) | ~45 min | **Done**: +2 cm offset applied |
+| 2 | Flow scale | Flight | ~30 min | Ready to fly (5.5 × 7.5 m path); not flown |
+| 3 | Board level offsets | Bench + short hover | ~20 min | Bench check passed; hover not done |
+| 4 | Gyro thermal calibration | Bench, cold start | ~1.5 h | **Done**: not needed, don't load |
+| 5 | Gyro filters (notch) | Hover + log review | ~45 min | Not started (needs flying) |
+| 6 | VL53L5CX sharpener | Bench | ~45 min | Not started |
+
+## Progress on 2026-12-14
+
+- **Firmware:** our PX4 v1.16.0 build with three local changes is flashed and stored in `px4-firmware/` (`.px4`, patch, README). Parameters saved as `qgc-params/urex-drone-14dec2026.params`.
+- **Task 1, rangefinder:** reads ~2 cm short on the bench → `MAV_RNG_OFFSET = 0.02` (new parameter in our build).
+- **Task 3, board level:** `SENS_BOARD_X_OFF = 0.5`, `SENS_BOARD_Y_OFF = 0.3` set. On a spirit-levelled surface: roll −0.1°, pitch +0.3° (pass, pitch at the limit). Note: QGC **Level Horizon** overwrites these two values.
+- **Task 4, gyro thermal:** 30-min bench log. Gyro 0 (BMI088, the one PX4 uses) has no temperature reading, so PX4 can't apply thermal correction to it, and its yaw bias doesn't follow temperature anyway. Heat is **not** the cause of the in-flight heading drift. `TC_G_ENABLE = 0`, `IMU_GYRO_CAL_EN = 1`.
+- **Task 2 prep:** new Vicon-room path 5.5 m forward × 7.5 m right, 1.5 m from every wall (start box 0.5 m forward of the Dec 10 spot). Vicon DataStream checked: `safmc_drone1` at 112 Hz, no occlusion.
+- **RC fixed (not a numbered task):** ELRS sticks jittered and RC dropped out. Cause: stock PX4 1.16 starts `rc_input` on the RC port even when `crsf_rc` uses it, so both drivers read `/dev/ttyS5` (~38 % bad packets, two `input_rc` instances with different scaling). Our build no longer starts `rc_input` when `RC_CRSF_PRT_CFG = 300`, and the `crsf_rc` parser no longer freezes on a corrupted packet. After the fix: 0 bad packets, ~250 valid/s, one `input_rc`, `link_quality` 100. Settings: `RC_CRSF_PRT_CFG = 300`, `RC_PORT_CONFIG = 0`; receiver CRSF at 420000 baud.
+
+**Next:** task 3 hover → task 2 flow-scale flight (expect `SENS_FLOW_SCALE` ≈ 0.88) → task 5 notch from a hover log (also the next place to look for heading drift) → task 6 on the bench.
 
 ---
 
@@ -28,7 +39,7 @@ Before every PX4 change: **Parameters → Tools → Save to file** into `qgc-par
 >
 > Reads a constant **~2 cm short**, no scale seen. On the ground it reads a fixed **0.02 m** (too close to measure; matches `EKF2_MIN_RNG = 0.02`).
 >
-> **Applied:** new PX4 parameter **`MAV_RNG_OFFSET = 0.02`** (our v1.16.0 build, local change in `~/PX4-Autopilot/src/modules/mavlink/`). It adds the offset to readings above 0.10 m, both in `DISTANCE_SENSOR` and in the flow message's distance. Readings ≤ 0.10 m (the 0.02 on the ground) are left as they are. Readings come in whole cm.
+> **Applied:** new PX4 parameter **`MAV_RNG_OFFSET = 0.02`** (our v1.16.0 build, see `px4-firmware/`). It adds the offset to readings above 0.10 m, both in `DISTANCE_SENSOR` and in the flow message's distance. Readings ≤ 0.10 m (the 0.02 on the ground) are left as they are. Readings come in whole cm.
 >
 > **Check after flashing:** `listener distance_sensor -n 20` reads 0.02 on the ground and ~0.50 at 0.5 m from the lens.
 >
@@ -107,7 +118,7 @@ Before every PX4 change: **Parameters → Tools → Save to file** into `qgc-par
 
 **Goal:** PX4 sees 0° roll and pitch when the drone is really level, so it doesn't drift in one direction.
 
-**Now:** `SENS_BOARD_X_OFF = 1.19°` (roll), `SENS_BOARD_Y_OFF = 1.20°` (pitch). New values: **X = 0.5, Y = 0.3**.
+**Now:** `SENS_BOARD_X_OFF = 0.5`, `SENS_BOARD_Y_OFF = 0.3` (were 1.19° / 1.20° from an earlier QGC Level Horizon). Bench check 2026-12-14 on a spirit-levelled surface: roll −0.1°, pitch +0.3° → pass. **Still to do: steps 4–5 (hover).** Running QGC Level Horizon again overwrites these values; only do it on a spirit-levelled surface.
 
 ### Steps
 
