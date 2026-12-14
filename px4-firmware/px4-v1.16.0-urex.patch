@@ -1,0 +1,113 @@
+diff --git a/ROMFS/px4fmu_common/init.d/rcS b/ROMFS/px4fmu_common/init.d/rcS
+index b3d0995883..75a0518b51 100644
+--- a/ROMFS/px4fmu_common/init.d/rcS
++++ b/ROMFS/px4fmu_common/init.d/rcS
+@@ -492,8 +492,15 @@ else
+ 	#
+ 	. ${R}etc/init.d/rc.serial
+ 
+-	# Must be started after the serial config is read
+-	rc_input start $RC_INPUT_ARGS
++	# Must be started after the serial config is read.
++	# Not when crsf_rc owns the RC port (RC_CRSF_PRT_CFG 300): rc_input would still open
++	# the default RC_SERIAL_PORT, steal half the CRSF bytes and publish a second input_rc.
++	if param compare -s RC_CRSF_PRT_CFG 300
++	then
++		echo "rc_input not started: crsf_rc uses the RC port"
++	else
++		rc_input start $RC_INPUT_ARGS
++	fi
+ 
+ 	# Manages USB interface
+ 	if param greater -s SYS_USB_AUTO -1
+diff --git a/src/drivers/rc/crsf_rc/CrsfParser.cpp b/src/drivers/rc/crsf_rc/CrsfParser.cpp
+index a81fe930f5..4e374777c2 100644
+--- a/src/drivers/rc/crsf_rc/CrsfParser.cpp
++++ b/src/drivers/rc/crsf_rc/CrsfParser.cpp
+@@ -294,6 +294,18 @@ bool CrsfParser_TryParseCrsfPacket(CrsfPacket_t *const new_packet, CrsfParserSta
+ 			} else {
+ 				// We don't know what this packet is, so we'll let the parser continue
+ 				// just so that we can dequeue it in one shot
++				// A corrupted size below PACKET_SIZE_TYPE_SIZE would underflow working_segment_size
++				// (uint32) to ~4e9: the parser would wait forever, the queue would fill and every new
++				// byte would be dropped until reboot. Treat it as an invalid size instead.
++				if (packet_size < PACKET_SIZE_TYPE_SIZE) {
++					parser_statistics->invalid_unknown_packet_sizes++;
++					parser_state = PARSER_STATE_HEADER;
++					working_segment_size = HEADER_SIZE;
++					working_index = 0;
++					buffer_count = QueueBuffer_Count(&rx_queue);
++					continue;
++				}
++
+ 				working_segment_size = packet_size - PACKET_SIZE_TYPE_SIZE;
+ 
+ 				if (working_index + working_segment_size + CRC_SIZE > CRSF_MAX_PACKET_LEN) {
+diff --git a/src/modules/mavlink/mavlink_params.c b/src/modules/mavlink/mavlink_params.c
+index 8a793f5e5f..dbf6655928 100644
+--- a/src/modules/mavlink/mavlink_params.c
++++ b/src/modules/mavlink/mavlink_params.c
+@@ -155,3 +155,21 @@ PARAM_DEFINE_INT32(MAV_HB_FORW_EN, 1);
+  * @max 250
+  */
+ PARAM_DEFINE_INT32(MAV_RADIO_TOUT, 5);
++
++/**
++ * Offset added to rangefinder distances received over MAVLink
++ *
++ * Added to DISTANCE_SENSOR current_distance and to the OPTICAL_FLOW_RAD
++ * distance field, for sensors (e.g. a flow module's rangefinder) that have
++ * no offset setting of their own. Positive when the sensor reads short.
++ * Not applied to readings at or below 0.10 m: those are the sensor's
++ * "too close" clamp (e.g. 0.02 m on the ground, see EKF2_MIN_RNG).
++ *
++ * @group MAVLink
++ * @unit m
++ * @min -0.5
++ * @max 0.5
++ * @decimal 3
++ * @increment 0.001
++ */
++PARAM_DEFINE_FLOAT(MAV_RNG_OFFSET, 0.0f);
+diff --git a/src/modules/mavlink/mavlink_receiver.cpp b/src/modules/mavlink/mavlink_receiver.cpp
+index 48d0b5795e..23dbcf1442 100644
+--- a/src/modules/mavlink/mavlink_receiver.cpp
++++ b/src/modules/mavlink/mavlink_receiver.cpp
+@@ -864,7 +864,8 @@ MavlinkReceiver::handle_message_optical_flow_rad(mavlink_message_t *msg)
+ 	// Use distance value for distance sensor topic
+ 	if (PX4_ISFINITE(flow.distance) && (flow.distance >= 0.f)) {
+ 		// Positive value (including zero): distance known. Negative value: Unknown distance.
+-		sensor_optical_flow.distance_m = flow.distance;
++		// Same calibration offset as DISTANCE_SENSOR (MAV_RNG_OFFSET); the <=10 cm "too close" clamp is left unchanged.
++		sensor_optical_flow.distance_m = (flow.distance > 0.10f) ? flow.distance + _param_mav_rng_offset.get() : flow.distance;
+ 		sensor_optical_flow.distance_available = true;
+ 	}
+ 
+@@ -966,6 +967,13 @@ MavlinkReceiver::handle_message_distance_sensor(mavlink_message_t *msg)
+ 	ds.min_distance     = static_cast<float>(dist_sensor.min_distance) * 1e-2f;     /* cm to m */
+ 	ds.max_distance     = static_cast<float>(dist_sensor.max_distance) * 1e-2f;     /* cm to m */
+ 	ds.current_distance = static_cast<float>(dist_sensor.current_distance) * 1e-2f; /* cm to m */
++
++	// Calibration offset for MAVLink rangefinders without their own (MAV_RNG_OFFSET).
++	// Only shift real measurements: readings at/below 10 cm are the sensor's "too close"
++	// clamp (e.g. 0.02 m on the ground, matching EKF2_MIN_RNG) and are passed through unchanged.
++	if (ds.current_distance > 0.10f && ds.current_distance <= ds.max_distance) {
++		ds.current_distance += _param_mav_rng_offset.get();
++	}
+ 	ds.variance         = dist_sensor.covariance * 1e-4f;                           /* cm^2 to m^2 */
+ 	ds.h_fov            = dist_sensor.horizontal_fov;
+ 	ds.v_fov            = dist_sensor.vertical_fov;
+diff --git a/src/modules/mavlink/mavlink_receiver.h b/src/modules/mavlink/mavlink_receiver.h
+index 6c7b3065e2..e19b8de283 100644
+--- a/src/modules/mavlink/mavlink_receiver.h
++++ b/src/modules/mavlink/mavlink_receiver.h
+@@ -403,7 +403,8 @@ private:
+ 	DEFINE_PARAMETERS(
+ 		(ParamFloat<px4::params::BAT_CRIT_THR>)     _param_bat_crit_thr,
+ 		(ParamFloat<px4::params::BAT_EMERGEN_THR>)  _param_bat_emergen_thr,
+-		(ParamFloat<px4::params::BAT_LOW_THR>)      _param_bat_low_thr
++		(ParamFloat<px4::params::BAT_LOW_THR>)      _param_bat_low_thr,
++		(ParamFloat<px4::params::MAV_RNG_OFFSET>)   _param_mav_rng_offset
+ 	);
+ 
+ 	// Disallow copy construction and move assignment.
