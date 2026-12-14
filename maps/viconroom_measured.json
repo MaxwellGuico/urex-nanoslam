@@ -1,5 +1,5 @@
 {
-  "note": "Vicon room, hand sketch 2026-12-10. Start box = bottom-right corner of the 6 x 7.5 m path, 1.0 m from the right wall and 1.5 m from the bottom wall, nose pointing along the bottom edge (towards the left wall). x = forward (nose), y = right, metres. Room 8.5 x 10.5 m wall to wall. The 111 cm x 18 cm recess in the left wall is not included yet (position along the wall unknown).",
+  "note": "Vicon room, hand sketch 2026-12-10. Start box = bottom-right corner of the 6 x 7.5 m path, 1.0 m from the right wall and 1.5 m from the bottom wall, nose pointing along the bottom edge (towards the left wall). x = forward (nose), y = right, metres. Room 8.5 x 10.5 m wall to wall. The 111 cm x 18 cm recess in the left wall is not included yet (position along the wall unknown). Map frame = the Dec 10 start box (kept so the Dec 10 flights still line up). From 2026-12-14 the path is flown from start_box_1p5m (see path_1p5m).",
   "start_box_in_map": {
     "x": 0.0,
     "y": 0.0,
@@ -178,5 +178,40 @@
       ],
       "measured": "corner 72 x 74 cm"
     }
-  ]
+  ],
+  "start_box_1p5m": {
+    "x": 0.5,
+    "y": 0.0,
+    "yaw_deg": 0.0,
+    "source": "2026-12-14: Dec 10 start box moved 0.5 m forward (nose direction), so it is 1.5 m from the right wall (behind) and 1.5 m from the bottom wall"
+  },
+  "path_1p5m": {
+    "mode": "rectangle",
+    "length_m": 5.5,
+    "width_m": 7.5,
+    "run_experiment": "--mode rectangle --start corner --length 5.5 --width 7.5",
+    "clearance": "1.5 m from all four flat walls; path corners pass 1.09-1.19 m from the corner blocks (accepted by the user)",
+    "corners_fwd_right": [
+      [
+        0.5,
+        0
+      ],
+      [
+        6.0,
+        0
+      ],
+      [
+        6.0,
+        7.5
+      ],
+      [
+        0.5,
+        7.5
+      ],
+      [
+        0.5,
+        0
+      ]
+    ]
+  }
 }
