@@ -75,6 +75,17 @@ def parse(d: bytes):
     return None
 
 
+def closest_sensor(dists):
+    """(sensor, metres) with the shortest median distance in one keyframe, or None"""
+    best = None
+    for k in range(8):
+        hits = dists.reshape(5, 8, 8)[:, k]
+        hits = hits[hits > 0]            # negative = no measurement or nothing in range
+        if len(hits) >= 5 and (best is None or np.median(hits) / 1000 < best[1]):
+            best = k, float(np.median(hits)) / 1000
+    return best
+
+
 class Drone:
     """What one slot has reported"""
 
@@ -84,6 +95,7 @@ class Drone:
         self.events = defaultdict(dict)   # run -> seq -> event
         self.totals = defaultdict(int)
         self.pieces, self.map = {}, None
+        self.closest = None               # of its newest own keyframe
         self.worst = dict(px4=0, tof=0, missing_tof=0, ram=1 << 30, merge=0, own_dropped=0, reboots=0, conflict=0)
         self.test = None
 
@@ -108,6 +120,8 @@ class Drone:
                 self.test = p
         elif typ == EVENT:
             self.events[run].setdefault(p['seq'], p)
+            if p['kind'] == 1 and p['drone'] == self.slot:
+                self.closest = closest_sensor(p['dists'])
             self.totals[run] = max(self.totals[run], p['total'])
         elif typ == MAP:
             if self.pieces.get('seq') != p['seq']:
@@ -148,7 +162,8 @@ def line(d: Drone, drones, now) -> str:
     return (f"{name}: {state:16s} self-test {test:7s} keyframes " +
             ' '.join(f'{SLOTS[i]}{n}' for i, n in enumerate(s['kf'])) +
             f" | merge {s['merge_avg_us'] / 1000:.0f} ms, worst {s['merge_max_us'] / 1000:.0f} | matches {s['used']}/{s['tried']}"
-            f" | repeats {s['resent']} | ch {s['channel']}" + (' | ' + '; '.join(warn) if warn else ' | ok'))
+            f" | repeats {s['resent']} | ch {s['channel']} | closest " +
+            ('sensor %d at %.2f m' % d.closest if d.closest else 'none') + (' | ' + '; '.join(warn) if warn else ' | ok'))
 
 
 # ---- report --------------------------------------------------------------------
