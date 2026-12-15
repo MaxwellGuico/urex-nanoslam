@@ -32,6 +32,11 @@ else()
         LOC_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     add_test(NAME loc_tests COMMAND loc_tests)
 
+    # Wall-direction heading replay (laptop/localisation/wall_heading.py --check-c)
+    add_executable(wall_heading_replay tests/wall_heading_replay.c)
+    target_link_libraries(wall_heading_replay PRIVATE localisation)
+    target_compile_options(wall_heading_replay PRIVATE -Wall -Wextra -O2)
+
     # Flight-log replay (laptop/localisation/replay.py): needs nanoslam's scan -> points
     set(NS ${CMAKE_CURRENT_SOURCE_DIR}/../nanoslam)
     add_executable(loc_replay tests/replay.c ${NS}/scan.c ${NS}/icp/icp.c ${NS}/icp/icp_line.c)

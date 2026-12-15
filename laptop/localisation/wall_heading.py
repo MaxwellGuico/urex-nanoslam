@@ -286,6 +286,55 @@ def heading_truth(phases, odom_t, odom, vt, vxy):
     return lambda tq: pose_at(tq)[:, 2] + np.interp(tq, mid, delta)
 
 
+# --- C replay parity (components/localisation/tests/wall_heading_replay.c) ----------
+
+def export_whin(path: Path, tof_csv: Path, odom_t, odom_heading_deg, hover, land_t):
+    """Every ToF frame for the C replay: "WHIN", n, hover0, hover1, land, then per frame
+    (sorted by time) t_s (f64), psi_deg (f32, odometry heading at t), sensor (u8), 3 pad,
+    dist int16[64], status u8[64]."""
+    import struct
+    frames = []
+    for row in csv.DictReader(open(tof_csv)):
+        if not row.get('frame_reference_px4_us'):
+            continue
+        t = int(row['frame_reference_px4_us']) / 1e6
+        dist = [int(row[f'distance_mm_{z:02}']) for z in range(64)]
+        st = [int(row[f'status_{z:02}']) for z in range(64)]
+        frames.append((t, int(row['sensor']), dist, st))
+    frames.sort(key=lambda f: (f[0], f[1]))
+    with open(path, 'wb') as f:
+        f.write(b'WHIN' + struct.pack('<I3f', len(frames), hover[0], hover[1], land_t))
+        for t, sid, dist, st in frames:
+            psi = float(np.interp(t, odom_t, odom_heading_deg))
+            f.write(struct.pack('<dfB3x', t, psi, sid))
+            f.write(struct.pack('<64h', *[max(-32768, min(32767, d)) for d in dist]))
+            f.write(struct.pack('<64B', *[max(0, min(255, v)) for v in st]))
+
+
+def check_c(tool: Path, whin: Path, r, tol_deg=0.05):
+    """Run the C replay on the export; compare its correction trace and references with r."""
+    import subprocess
+    if not Path(tool).is_file():
+        print(f'PARITY FAIL: no tool {tool}')
+        return False
+    p = subprocess.run([str(tool), str(whin)], capture_output=True, text=True)
+    if p.returncode:
+        print(f'PARITY FAIL: tool exit {p.returncode}: {p.stderr.strip()[-200:]}')
+        return False
+    rows = list(csv.DictReader(p.stdout.splitlines()))
+    nref = int(p.stderr.split('refs ')[1].split()[0].rstrip(':')) if 'refs ' in p.stderr else -1
+    ok = nref == len(r['refs']) and len(rows) == len(r['T'])
+    d = float('inf')
+    if ok:
+        tc = np.array([float(x['t']) for x in rows]); cc = np.array([float(x['corr_deg']) for x in rows])
+        ok = bool(np.abs(tc - r['T']).max() < 1e-4)
+        d = float(np.abs(cc - r['C']).max())
+        ok = ok and d < tol_deg
+    print(f"PARITY {'OK' if ok else 'FAIL'}: refs C {nref} / py {len(r['refs'])}, rows C {len(rows)} / py "
+          f"{len(r['T'])}, max |corr C - py| {d:.4f} deg")
+    return ok
+
+
 # --- CLI ----------------------------------------------------------------------------
 
 def load_flight(exp: Path, ulg: Path | None):
@@ -303,7 +352,12 @@ def main(argv=None):
     ap.add_argument('--static-object', type=float, nargs=2, default=(-1.73, 5.03), metavar=('X', 'Y'),
                     help='Vicon position the label swaps onto (Dec 15: -1.73 5.03; Dec 10: -1.05 5.06)')
     ap.add_argument('--out', type=Path, help='default <experiment>/wall_heading')
+    ap.add_argument('--export', type=Path, help='write the C replay input (WHIN) here')
+    ap.add_argument('--check-c', type=Path, metavar='TOOL',
+                    help='run the C replay (wall_heading_replay) on --export and compare')
     a = ap.parse_args(argv)
+    if a.check_c and not a.export:
+        ap.error('--check-c needs --export')
     out = a.out or a.experiment / 'wall_heading'
     out.mkdir(parents=True, exist_ok=True)
     to_px4, phases, odom_t, odom = load_flight(a.experiment, a.ulg)
@@ -317,6 +371,10 @@ def main(argv=None):
         w.writerows(zip(np.round(r['T'], 6), np.round(r['C'], 6), np.round(r['R'], 7), r['M'].astype(int)))
     print(f"references {[(round(m, 1), n) for m, n in r['refs']]}; segments {len(segs)}, "
           f"after the hover {len(r['T'])}, matched {int(r['M'].sum())}")
+    if a.export:
+        export_whin(a.export, a.experiment / 'tof.csv', odom_t, np.degrees(odom[:, 2]), hover, land)
+        if a.check_c and not check_c(a.check_c, a.export, r):
+            return 1
     if not a.vicon:
         return 0
     vt, vxy = load_vicon(a.vicon, to_px4, a.static_object)
