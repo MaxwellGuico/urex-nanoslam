@@ -15,7 +15,7 @@ ESP telemetry (resets = position steps EKF2's own velocity does not explain).
 Truth (with Vicon): per leg, the Vicon track direction vs odometry's, interpolated
 between leg midpoints; Vicon is rotated so hover -> corner 1 matches odometry.
 Writes <out>/wall_heading.csv (t, corr_deg, rate_dps, matched) and, with Vicon,
-summary.json and wall_heading.png.
+summary.json (track-direction scores) and wall_heading.png (measured yaw).
 """
 from __future__ import annotations
 
@@ -247,6 +247,11 @@ def load_odometry_telemetry(telemetry_csv: Path, min_step_m=0.06, min_step_rad=0
 def load_vicon(vicon_csv: Path, to_px4, static_xy, subject='safmc_drone1', static_r=0.4):
     """Vicon xy on the PX4 clock, timed by frame number; samples on the static object
     the label swaps onto are dropped."""
+    vt, vxy, _ = load_vicon_pose(vicon_csv, to_px4, static_xy, subject, static_r)
+    return vt, vxy
+
+
+def load_vicon_pose(vicon_csv, to_px4, static_xy, subject='safmc_drone1', static_r=0.4):
     rows = [r for r in csv.DictReader(open(vicon_csv))
             if r['subject'] == subject and r['occluded'] == '0' and r['frame']]
     vf = np.array([int(r['frame']) for r in rows], float)
@@ -257,7 +262,56 @@ def load_vicon(vicon_csv: Path, to_px4, static_xy, subject='safmc_drone1', stati
     vt, iu = np.unique(vt, return_index=True)
     vxy = vxy[iu]
     ok = np.linalg.norm(vxy - np.asarray(static_xy), axis=1) > static_r
-    return vt[ok], vxy[ok]
+    yaw = np.array([float(r.get('yaw_deg') or 'nan') for r in rows])
+    return vt[ok], vxy[ok], yaw[iu][ok]
+
+
+def plot_measured_yaw(path, telemetry, vt, vicon_deg, hover, end, return_start):
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+
+    # The attitude timestamp and quaternion come from the same PX4 message.
+    with telemetry.open() as f:
+        rows = [r for r in csv.DictReader(f) if r['px4_att_boot_ms'] and r['q_w']]
+    t, idx = np.unique([int(r['px4_att_boot_ms']) / 1000 for r in rows], return_index=True)
+    w, x, y, z = np.array([[float(rows[i][k]) for k in ('q_w', 'q_x', 'q_y', 'q_z')]
+                           for i in idx]).T
+    # Vicon z is up, so clockwise PX4 yaw has the opposite sign.
+    yaw = -np.unwrap(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+    valid = (vt >= max(t[0], hover[0])) & (vt <= min(t[-1], end)) & np.isfinite(vicon_deg)
+    vt, vy = vt[valid], np.radians(vicon_deg[valid])
+    py = np.interp(vt, t, yaw)
+    right = np.clip(np.searchsorted(t, vt), 1, len(t) - 1)
+    paired = (t[right] - t[right - 1] <= 0.25) | (vt == t[right]) | (vt == t[right - 1])
+    initial = (vt <= hover[1]) & paired
+    if not np.any(initial):
+        raise ValueError('No Vicon yaw samples in the first hover for frame alignment')
+    offset = np.angle(np.mean(np.exp(1j * (vy[initial] - py[initial]))))
+    error = np.abs(np.degrees(wrap(py + offset - vy)))
+    flight = (t >= hover[0]) & (t <= end)
+    fig, (ax, err) = plt.subplots(2, 1, figsize=(11, 6), sharex=True, layout='constrained')
+    ax.scatter(vt - hover[0], np.degrees(vy), s=4, color='#41889b', label='Vicon rigid body')
+    ax.scatter(t[flight] - hover[0], np.degrees(wrap(yaw[flight] + offset)), s=3,
+               color='#bd5427', label='PX4 attitude (aligned at first hover)')
+    ax.set_ylabel('Yaw in Vicon frame (°)')
+    # Keep isolated orientation flips visible while resolving ordinary yaw changes.
+    from matplotlib.ticker import ScalarFormatter
+    for axis in (ax, err):
+        axis.set_yscale('symlog', linthresh=10)
+        axis.yaxis.set_major_formatter(ScalarFormatter())
+    ax.set_yticks([-180, -90, -30, -10, -5, 0, 5, 10, 30, 90, 180])
+    err.set_yticks([0, 2, 5, 10, 30, 90, 180])
+    ax.legend(loc='lower right')
+    err.scatter(vt[paired] - hover[0], error[paired], s=4, color='#384f70')
+    err.set_ylabel('Absolute yaw difference (°)')
+    err.set_xlabel('Seconds since first hover')
+    for axis in (ax, err):
+        axis.axvspan(return_start - hover[0], end - hover[0], color='gray', alpha=0.10)
+        axis.grid(alpha=.2)
+    ax.set_title('Measured yaw through landing · shading begins on the return leg')
+    fig.savefig(path, dpi=140)
+    plt.close(fig)
 
 
 def heading_truth(phases, odom_t, odom, vt, vxy):
@@ -377,7 +431,7 @@ def main(argv=None):
             return 1
     if not a.vicon:
         return 0
-    vt, vxy = load_vicon(a.vicon, to_px4, a.static_object)
+    vt, vxy, vyaw = load_vicon_pose(a.vicon, to_px4, a.static_object)
     truth = heading_truth(phases, odom_t, odom, vt, vxy)
     oh = np.interp(r['T'], odom_t, odom[:, 2])
     herr = np.degrees(wrap(oh + np.radians(r['C']) - truth(r['T'])))
@@ -386,25 +440,15 @@ def main(argv=None):
              odometry=dict(max_heading_deg=float(np.abs(oerr).max()), rms_heading_deg=float(np.sqrt((oerr ** 2).mean()))),
              references=[[m, n] for m, n in r['refs']], matched=int(r['M'].sum()))
     (out / 'summary.json').write_text(json.dumps(s, indent=2))
-    print(f"heading error vs Vicon:\n"
+    print(f"leg track-direction error vs Vicon:\n"
           f"  as flown (this flight's EKF2 heading, 'odometry'): max {s['odometry']['max_heading_deg']:.2f} "
           f"rms {s['odometry']['rms_heading_deg']:.2f} deg   <- flight B is scored on this\n"
           f"  replay (wall correction added to that heading):    max {s['max_heading_deg']:.2f} "
           f"rms {s['rms_heading_deg']:.2f} deg   <- flights without onboard correction (A, old runs)")
-    try:
-        import matplotlib
-        matplotlib.use('Agg')
-        import matplotlib.pyplot as plt
-        fig, ax = plt.subplots(figsize=(11, 4))
-        ax.plot(r['T'] - r['T'][0], oerr, color='#e8a87c', label='flow + gyro only')
-        ax.plot(r['T'] - r['T'][0], herr, color='#4a7fc1', label='wall-direction heading')
-        for y in (-1, 1):
-            ax.axhline(y, color='#999999', ls='--', lw=.8)
-        ax.set_xlabel('time since the first hover (s)'); ax.set_ylabel('heading error vs Vicon (deg)')
-        ax.grid(alpha=.3); ax.legend(fontsize=9)
-        fig.tight_layout(); fig.savefig(out / 'wall_heading.png', dpi=110)
-    except Exception as e:      # matplotlib missing or broken: the numbers above stand
-        print(f'no plot ({e.__class__.__name__})')
+    _, touchdown = phase_window(phases, 'LAND', 4)
+    return_start, _ = phase_window(phases, 'LEG', 4)
+    plot_measured_yaw(out / 'wall_heading.png', a.experiment / 'telemetry.csv',
+                      vt, vyaw, hover, touchdown, return_start)
     return 0
 
 

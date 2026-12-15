@@ -6,8 +6,9 @@ import subprocess
 import pytest
 ROOT=Path(__file__).resolve().parents[2]
 
-@pytest.mark.parametrize('without_tof,obstacle_abort', [(False, True), (False, False), (True, False)])
-def test_onboard_mission_state_machine(tmp_path, without_tof, obstacle_abort):
+@pytest.mark.parametrize('without_tof,obstacle_abort,yaw_to_travel',
+                         [(False, True, False), (False, False, False), (True, False, False), (False, False, True)])
+def test_onboard_mission_state_machine(tmp_path, without_tof, obstacle_abort, yaw_to_travel):
     includes={
     'esp_timer.h':'#include <stdint.h>\nint64_t esp_timer_get_time(void);\n',
     'esp_log.h':'#define ESP_LOGI(...) ((void)0)\n#define ESP_LOGW(...) ((void)0)\n',
@@ -118,7 +119,20 @@ void mavlink_send_land_command(void) {
  ++land_count;d.custom_main_mode=4;
  if(scenario==10 || scenario==13) d.custom_sub_mode=6; else d.armed=false;
 }
+static bool have_sp; static float sp_x,sp_y,sp_yaw; static int turned_legs;
 void mavlink_set_position_ned(float x,float y,float z,float yaw) {
+ if(have_sp) {
+    float dyaw=fabsf(remainderf(yaw-sp_yaw,6.2831853f));
+    float dx=x-sp_x,dy=y-sp_y;
+    if(CONFIG_EXPERIMENT_YAW_TO_TRAVEL) {
+       /* ramped: never more than the turn rate per 20 ms tick */
+       assert(dyaw<=CONFIG_EXPERIMENT_YAW_RATE_DPS*0.0174533f*0.02f+1e-4f);
+       if(dyaw>1e-4f) assert(hypotf(dx,dy)<1e-3f);            /* turns on the spot */
+       if(hypotf(dx,dy)>1e-3f) assert(fabsf(remainderf(atan2f(dy,dx)-yaw,6.2831853f))<1e-3f); /* nose first */
+       if(dyaw>1e-4f) ++turned_legs;
+    } else assert(fabsf(remainderf(yaw-.4f,6.2831853f))<1e-4f); /* fixed at the takeoff heading */
+ }
+ have_sp=true; sp_x=x; sp_y=y; sp_yaw=yaw;
  d.x=x;d.y=y;d.z=z;d.heading=yaw;
  /* Extents in the takeoff frame (forward/right of the nose at takeoff, home
   * (10,-3), heading .4 rad): the rectangle must follow the drone's nose, not
@@ -164,6 +178,8 @@ int main(int argc,char **argv) {
    assert(status.phase==EXP_DONE && force_count>=1 && !d.armed && fabsf(d.z-2.0f)<1e-3f);
  }
  if(scenario!=13) assert(force_count==0);
+ if(status.phase==EXP_DONE) assert(fabsf(remainderf(d.heading-.4f,6.2831853f))<1e-4f); /* lands facing the takeoff nose */
+ if(CONFIG_EXPERIMENT_YAW_TO_TRAVEL && (scenario==0 || scenario==11)) assert(turned_legs>0);
  puts("onboard simulation passed");
  return 0;
 }
@@ -173,6 +189,7 @@ int main(int argc,char **argv) {
         '-DCONFIG_EXPERIMENT_MISSION_ENABLED=1','-DCONFIG_BENCH_MODE=0','-DCONFIG_EXPERIMENT_TOUCHDOWN_DISARM=1',
         f'-DCONFIG_EXPERIMENT_WITHOUT_TOF={int(without_tof)}',
         f'-DCONFIG_EXPERIMENT_OBSTACLE_ABORT={int(obstacle_abort)}',
+        f'-DCONFIG_EXPERIMENT_YAW_TO_TRAVEL={int(yaw_to_travel)}','-DCONFIG_EXPERIMENT_YAW_RATE_DPS=30',
         '-I',str(tmp_path),'-I',str(ROOT/'main'),str(mission),str(simulator),
         str(ROOT/'main/experiment_plan.c'),'-lm','-o',str(binary)],check=True)
     for scenario in range(14):

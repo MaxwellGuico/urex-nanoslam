@@ -55,6 +55,16 @@ experiment_xy_t experiment_rotate(experiment_xy_t body, float heading)
     const float c=cosf(heading), s=sinf(heading);
     return (experiment_xy_t){body.x*c-body.y*s, body.x*s+body.y*c};
 }
+bool experiment_leg_yaw(uint8_t mode, unsigned index, float length, float width, float *yaw)
+{
+    if (index == 0) return false;
+    experiment_xy_t a=experiment_waypoint(mode,index-1,length,width);
+    experiment_xy_t b=experiment_waypoint(mode,index,length,width);
+    float dx=b.x-a.x, dy=b.y-a.y;
+    if (hypotf(dx,dy) < 1e-3f) return false;
+    *yaw=atan2f(dy,dx);
+    return true;
+}
 bool experiment_settled(float distance, float speed, float tolerance)
 { return distance <= tolerance && speed <= 0.08f; }
 experiment_xy_t experiment_step(experiment_xy_t current, experiment_xy_t goal,

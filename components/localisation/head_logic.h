@@ -20,6 +20,10 @@
 #define HL_BENCH_SEED_S 3.0
 #define HL_SEED_DELAY_S 0.5
 #define HL_MAX_ATT_GAP_MS 200
+/* Frames while yawing faster than this are skipped: a 66 ms frame at 30 deg/s
+ * (yaw-to-travel corner turns) smears a wall ~2 deg, a third of the 6 deg gate.
+ * Hover yaw rate noise is well below it. */
+#define HL_MAX_FRAME_YAW_RATE_DPS 10.0
 
 typedef enum { HL_IDLE, HL_ARMED, HL_SEED, HL_RUN, HL_DONE } hl_stage_t;
 
@@ -29,6 +33,7 @@ typedef struct {
     bool armed;
     double psi_deg;
     uint32_t att_ms;
+    float yawspeed;          /* latest PX4 yaw rate, rad/s */
     double seed_t0;
     bool bench;
 } head_logic_t;

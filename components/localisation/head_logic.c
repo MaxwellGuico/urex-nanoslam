@@ -32,6 +32,7 @@ void hl_attitude(head_logic_t *h, uint32_t att_boot_ms, float yawspeed_rad_s, fl
         if (dt_ms > 0 && dt_ms <= HL_MAX_ATT_GAP_MS) h->psi_deg += (double)yawspeed_rad_s * dt_ms * 1e-3 * 180.0 / HL_PI;
         if (dt_ms > 0) h->att_ms = att_boot_ms;
     }
+    h->yawspeed = yawspeed_rad_s;
     h->armed = armed;
 }
 
@@ -71,6 +72,7 @@ void hl_bench(head_logic_t *h, double t_s, float ekf_heading_rad) {
 bool hl_frame(head_logic_t *h, double t_s, const int16_t dist_mm[64], const uint8_t status[64],
               float sensor_yaw_deg) {
     if (h->stage != HL_SEED && h->stage != HL_RUN) return false;
+    if (fabs(h->yawspeed) * 180.0 / HL_PI > HL_MAX_FRAME_YAW_RATE_DPS) return false;
     wh_segment_t s;
     if (!wh_segment(dist_mm, status, sensor_yaw_deg, &s)) return false;
     float dir = (float)fmod(s.dir_deg + h->psi_deg, 360.0);

@@ -642,6 +642,23 @@ static void test_hl_stops_after_the_legs(void) {
     CHECK(h.wh.seen == seen);
 }
 
+static void test_hl_skips_frames_while_turning(void) {
+    float d[8] = { 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500 };
+    int16_t dist[64]; uint8_t st[64]; wh_frame(d, dist, st);
+    head_logic_t h; hl_init(&h);
+    hl_attitude(&h, 1000, 0.0f, 0.0f, true);
+    hl_mission(&h, 10.0, HL_DWELL, 0, 0.0f);
+    hl_wall_frames(&h, 10.0, 13.0, dist, st);
+    hl_mission(&h, 13.0, HL_LEG, 1, 0.0f);
+    CHECK(h.stage == HL_RUN);
+    hl_attitude(&h, 1020, 0.5f, 0.0f, true);                     /* turning at ~29 deg/s */
+    uint32_t seen = h.wh.seen;
+    CHECK(!hl_frame(&h, 13.05, dist, st, 0.0f));                 /* smeared: not used */
+    CHECK(h.wh.seen == seen);
+    hl_attitude(&h, 1040, 0.0f, 0.0f, true);                     /* turn over */
+    CHECK(hl_frame(&h, 13.1, dist, st, 0.0f));
+}
+
 static void test_hl_bench_runs_without_arming(void) {
     float d[8] = { 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500 };
     int16_t dist[64]; uint8_t st[64]; wh_frame(d, dist, st);
@@ -710,6 +727,7 @@ int main(void) {
     RUN(test_hl_rearm_resets);
     RUN(test_hl_stops_after_the_legs);
     RUN(test_hl_bench_runs_without_arming);
+    RUN(test_hl_skips_frames_while_turning);
     printf("%d/%d passed\n", g_run - g_failed, g_run);
     return g_failed ? 1 : 0;
 }

@@ -26,6 +26,9 @@ experiment_xy_t experiment_waypoint(uint8_t mode, unsigned index, float length, 
  * mission is laid out relative to the nose: place the drone square to the
  * room and the rectangle is square to the room. */
 experiment_xy_t experiment_rotate(experiment_xy_t body, float heading);
+/* Direction of the leg into waypoint index (from index-1), rad clockwise from the
+ * nose at takeoff, in (-pi, pi]. Returns false for index 0 or a zero-length leg. */
+bool experiment_leg_yaw(uint8_t mode, unsigned index, float length, float width, float *yaw);
 bool experiment_settled(float distance, float speed, float tolerance);
 experiment_xy_t experiment_step(experiment_xy_t current, experiment_xy_t goal,
                                 float speed, float dt);

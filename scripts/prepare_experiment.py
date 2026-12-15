@@ -44,6 +44,11 @@ def main():
                     help='As --head, plus bench mode: references 3 s after boot with no arming or mission, then '
                          'heading sent to PX4, to check EKF2 accepts it with the drone in hand. Arming ends it; '
                          'not a flight build')
+    ap.add_argument('--yaw-to-travel',action='store_true',
+                    help='Rectangle legs flown nose-first: turn on the spot at each corner to face the next leg, '
+                         'turn back to the takeoff heading before landing (CONFIG_EXPERIMENT_YAW_TO_TRAVEL)')
+    ap.add_argument('--yaw-rate',type=int,metavar='DEG_S',
+                    help='Corner turn rate with --yaw-to-travel, 5-90 deg/s (default 30)')
     ap.add_argument('--name',help='Suffix for the build directory, keeping other builds intact')
     ap.add_argument('--build',action='store_true',help='Build after preparing; source ESP-IDF export.sh first')
     args=ap.parse_args()
@@ -73,6 +78,10 @@ def main():
     side,hz=(8,15) if without_tof else (int(args.profile[0]),int(args.profile.split('_')[1]))
     if args.slam_interval_ms is not None and (not args.slam or not 600<=args.slam_interval_ms<=10000):
         ap.error('--slam-interval-ms needs --slam and must be 600-10000')
+    if args.yaw_to_travel and args.stage not in ('takeoff-land','rectangle'):
+        ap.error('--yaw-to-travel needs a mission stage (takeoff-land, rectangle)')
+    if args.yaw_rate is not None and (not args.yaw_to_travel or not 5<=args.yaw_rate<=90):
+        ap.error('--yaw-rate needs --yaw-to-travel and must be 5-90')
     if args.name and not args.name.replace('-','').replace('_','').isalnum():
         ap.error('--name may only contain letters, digits, - and _')
     secrets_file=ROOT/'config'/'sdkconfig.secrets'
@@ -83,7 +92,7 @@ def main():
     for line in secrets_file.read_text().splitlines():
         if line.startswith('CONFIG_') and '=' in line:
             key,value=line.split('=',1); secrets[key]=value
-    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-loc-"+args.loc if args.loc else ""}{"-"+args.loc_map if args.loc and args.loc_map else ""}{"-start" if args.loc and args.loc_start else ""}{"-head" if args.head else ""}{"-headlog" if args.head_log_only else ""}{"-headbench" if args.head_bench else ""}{"-"+args.name if args.name else ""}'
+    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-loc-"+args.loc if args.loc else ""}{"-"+args.loc_map if args.loc and args.loc_map else ""}{"-start" if args.loc and args.loc_start else ""}{"-head" if args.head else ""}{"-headlog" if args.head_log_only else ""}{"-headbench" if args.head_bench else ""}{"-yaw" if args.yaw_to_travel else ""}{"-"+args.name if args.name else ""}'
     directory.mkdir(parents=True,exist_ok=True)
     config=directory/'sdkconfig'
     # Start with the local working hardware/network settings; never print credentials.
@@ -99,6 +108,8 @@ def main():
         'CONFIG_HEAD_ENABLED':'y' if head else 'n',
         **({'CONFIG_HEAD_SEND':'n' if args.head_log_only else 'y',
             'CONFIG_HEAD_BENCH':'y' if args.head_bench else 'n'} if head else {}),
+        'CONFIG_EXPERIMENT_YAW_TO_TRAVEL':'y' if args.yaw_to_travel else 'n',
+        **({'CONFIG_EXPERIMENT_YAW_RATE_DPS':str(args.yaw_rate or 30)} if args.yaw_to_travel else {}),
         **({'CONFIG_NANOSLAM_RECORD_INTERVAL_MS':str(args.slam_interval_ms)} if args.slam_interval_ms else {}),
         **({'CONFIG_TOF_INTEGRATION_MS':str(args.tof_integration_ms)} if args.tof_integration_ms else {}),
         'CONFIG_VL53L5CX_NB_TARGET_PER_ZONE':'1',
@@ -137,7 +148,7 @@ def main():
     lines += [f'{k}={v}' for k,v in secrets.items()]
     config.write_text('\n'.join(lines)+'\n'); os.chmod(config,0o600)
     label='ToF OFF (no obstacle checks)' if without_tof else f'{side}x{side} {hz} Hz'
-    print(f"Prepared {args.stage}, {label}{', NanoSLAM on' if args.slam else ''}{', localisation '+args.loc if args.loc else ''}{', wall heading (sending to PX4)' if args.head else ''}{', wall heading LOGGING ONLY' if args.head_log_only else ''}{', wall heading BENCH MODE (not for flight)' if args.head_bench else ''}: {config}")
+    print(f"Prepared {args.stage}, {label}{', NanoSLAM on' if args.slam else ''}{', localisation '+args.loc if args.loc else ''}{', wall heading (sending to PX4)' if args.head else ''}{', wall heading LOGGING ONLY' if args.head_log_only else ''}{', wall heading BENCH MODE (not for flight)' if args.head_bench else ''}{f', yaw to travel at {args.yaw_rate or 30} deg/s' if args.yaw_to_travel else ''}: {config}")
     if args.build:
         return subprocess.call([str(ROOT/'scripts/idf_logged.sh'),'-B',str(directory),'-D',f'SDKCONFIG={config}','build'],cwd=ROOT)
     return 0

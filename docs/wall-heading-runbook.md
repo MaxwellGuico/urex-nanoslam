@@ -92,7 +92,9 @@ python3 laptop/localisation/wall_heading.py results/experiments/<run> \
     --ulg <the flight's PX4 log> --vicon results/vicon/<log>/vicon.csv --static-object -1.73 5.03
 ```
 
-The output has two lines:
+The figure compares Vicon rigid-body yaw with PX4 attitude yaw in Vicon axes. A single offset aligns the frames during the first hover. The lower panel shows the magnitude of the shortest angular difference at paired samples. Both axes are linear within 10° and logarithmic beyond that range to keep orientation outliers visible.
+
+The two summary scores below measure track-direction disagreement estimated from leg displacements. The figure uses the recorded orientations.
 
 - **as flown** (`summary.json` → `odometry`): the heading the drone actually used.
 - **replay**: the wall correction added on top of that heading. Meaningful only
@@ -108,3 +110,24 @@ The output has two lines:
 **Pass (flight B):** "as flown" worst heading error ≤ 1.5° (`summary.json`
 `odometry.max_heading_deg`), landing closer to the takeoff spot than flow + gyro
 alone (Dec 15 run 3: 86 cm).
+
+## Flight C: wall heading + yaw to travel
+
+Same as flight B, but each leg is flown nose-first. In the first hover the drone
+faces the takeoff heading, as before, so the references are collected the same
+way. At the start of each leg it turns on the spot at 30 deg/s to face the next
+corner. It moves only once it is within 2° of that direction and turning slower
+than 3 deg/s. Before landing it turns back to the takeoff heading. The wall
+heading skips ToF frames while the drone is yawing faster than 10 deg/s (on
+every build, not only this one).
+
+```bash
+python3 scripts/prepare_experiment.py --stage rectangle --profile 8x8_15 --head --yaw-to-travel   # --yaw-rate 20 to slow the turns
+D=build-experiments/rectangle-8x8_15-head-yaw
+idf.py -B $D -D SDKCONFIG=$D/sdkconfig -p /dev/ttyACM0 flash monitor
+```
+
+Fly with the same `run_experiment.py` line as flight B. At each corner the monitor shows
+`experiment: corner N: facing the leg (+90.0 deg from the takeoff nose)`.
+Score it as flight B ("as flown" line). Also check the corner turns in the
+Vicon yaw panel: each one should be 90° ± 1°.

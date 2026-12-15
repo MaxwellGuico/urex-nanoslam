@@ -28,6 +28,32 @@ static const char *TAG="experiment";
 #define TOUCHDOWN_HOLD_MS      300
 #define TOUCHDOWN_MIN_LAND_MS  1500
 #define TOUCHDOWN_RESEND_MS    500
+/* Yaw to travel (CONFIG_EXPERIMENT_YAW_TO_TRAVEL, Kconfig help). Off: yaw stays
+ * at the takeoff heading, as before. */
+#ifndef CONFIG_EXPERIMENT_YAW_TO_TRAVEL
+#define CONFIG_EXPERIMENT_YAW_TO_TRAVEL 0
+#endif
+#ifndef CONFIG_EXPERIMENT_YAW_RATE_DPS
+#define CONFIG_EXPERIMENT_YAW_RATE_DPS 30
+#endif
+#define DEG2RAD           0.017453292f
+#define YAW_ALIGNED_RAD   (2.0f*DEG2RAD)    /* heading within this of the leg: go */
+#define YAW_STILL_RAD_S   (3.0f*DEG2RAD)    /* and yaw rate below this */
+/* Move yaw (rad) toward target by at most step, the short way round. */
+static float yaw_ramp(float yaw, float target, float step)
+{
+    float e=remainderf(target-yaw,2.0f*3.14159265f);
+    return fabsf(e)<=step ? target : yaw+copysignf(step,e);
+}
+/* Yaw setpoint: rel (rad, clockwise from the takeoff nose) on top of home's heading. */
+static float yaw_sp(float heading, float rel) { return remainderf(heading+rel,2.0f*3.14159265f); }
+/* Setpoint has reached target and the aircraft is facing it, not turning. */
+static bool facing(drone_state_t d, float heading, float rel, float target)
+{
+    return fabsf(remainderf(rel-target,2.0f*3.14159265f))<1e-4f &&
+           fabsf(remainderf(d.heading-(heading+target),2.0f*3.14159265f))<YAW_ALIGNED_RAD &&
+           fabsf(d.yawspeed)<YAW_STILL_RAD_S;
+}
 static void phase(uint8_t value, uint8_t corner)
 {
     xSemaphoreTake(s_mutex,portMAX_DELAY);
@@ -131,6 +157,10 @@ void experiment_task(void *arg)
         float target_z=home.z-request.altitude;
         float command_z=home.z;
         experiment_xy_t command={0,0};
+        /* Yaw setpoint relative to home.heading, so estimator resets that move
+         * home turn it too. Stays 0 unless CONFIG_EXPERIMENT_YAW_TO_TRAVEL. */
+        float yaw_rel=0;
+        bool turned=false;   /* EXP_LEG: facing the leg, may move */
         bool aborted=false, was_armed=false, land_engaged=false;
         uint32_t touchdown_since=0, touchdown_sent=0;
         phase(stage,corner);
@@ -210,7 +240,7 @@ void experiment_task(void *arg)
             }
             if (stage==EXP_TAKEOFF) {
                 command_z=fmaxf(target_z,command_z-EXPERIMENT_TAKEOFF_CLIMB_M_S*dt);
-                mavlink_set_position_ned(home.x,home.y,command_z,home.heading);
+                mavlink_set_position_ned(home.x,home.y,command_z,yaw_sp(home.heading,yaw_rel));
                 if (fabsf(d.z-target_z)<0.1f && fabsf(d.vz)<0.08f) {
                     if (!settled) settled=now;
                     if (now-settled>=1000) { stage=EXP_DWELL; began=now; settled=0; phase(stage,corner); }
@@ -220,10 +250,16 @@ void experiment_task(void *arg)
             if (stage==EXP_DWELL) {
                 experiment_xy_t goal=experiment_rotate(
                     experiment_waypoint(request.mode,corner,request.length,request.width),home.heading);
-                mavlink_set_position_ned(home.x+goal.x,home.y+goal.y,target_z,home.heading);
+                /* Yaw to travel: keep facing the leg just flown; at the last
+                 * waypoint turn back to the takeoff heading before landing. */
+                bool last=corner+1u>=experiment_waypoint_count(request.mode);
+                float want=(CONFIG_EXPERIMENT_YAW_TO_TRAVEL && !last) ? yaw_rel : 0.0f;
+                yaw_rel=yaw_ramp(yaw_rel,want,CONFIG_EXPERIMENT_YAW_RATE_DPS*DEG2RAD*dt);
+                mavlink_set_position_ned(home.x+goal.x,home.y+goal.y,target_z,yaw_sp(home.heading,yaw_rel));
                 float error=hypotf(d.x-home.x-goal.x,d.y-home.y-goal.y);
                 bool stable=experiment_settled(error,hypotf(d.vx,d.vy),0.1f) &&
-                            fabsf(d.z-target_z)<=0.1f && fabsf(d.vz)<=0.08f;
+                            fabsf(d.z-target_z)<=0.1f && fabsf(d.vz)<=0.08f &&
+                            (!CONFIG_EXPERIMENT_YAW_TO_TRAVEL || facing(d,home.heading,yaw_rel,want));
                 if (!stable) settled=0;
                 else if (!settled) settled=now;
                 set_settled_ms(settled ? now-settled : 0);
@@ -233,17 +269,29 @@ void experiment_task(void *arg)
                     settled=0;
                     if (corner+1u>=experiment_waypoint_count(request.mode)) {
                         stage=EXP_LAND; last_action=0;
-                    } else { ++corner; stage=EXP_LEG; }
+                    } else { ++corner; stage=EXP_LEG; turned=false; }
                     began=now; phase(stage,corner);
                 } else if (now-began>30000) { aborted=true; stage=EXP_LAND; began=now; last_action=0; phase(stage,corner); }
             }
             if (stage==EXP_LEG) {
                 experiment_xy_t goal=experiment_rotate(
                     experiment_waypoint(request.mode,corner,request.length,request.width),home.heading);
+                /* Yaw to travel: turn on the spot to face this leg first; move only
+                 * once facing it (the check is not repeated mid-leg). */
+                if (!CONFIG_EXPERIMENT_YAW_TO_TRAVEL) turned=true;
+                else if (!turned) {
+                    float want;
+                    if (!experiment_leg_yaw(request.mode,corner,request.length,request.width,&want)) want=yaw_rel;
+                    if (facing(d,home.heading,yaw_rel,want)) {
+                        turned=true;
+                        ESP_LOGI(TAG,"corner %u: facing the leg (%+.1f deg from the takeoff nose)",
+                                 corner,(double)(want/DEG2RAD));
+                    } else yaw_rel=yaw_ramp(yaw_rel,want,CONFIG_EXPERIMENT_YAW_RATE_DPS*DEG2RAD*dt);
+                }
                 // Bound setpoint lead if the aircraft lags; requested speed is a setpoint limit.
-                if (hypotf(command.x-(d.x-home.x),command.y-(d.y-home.y))<0.25f)
+                if (turned && hypotf(command.x-(d.x-home.x),command.y-(d.y-home.y))<0.25f)
                     command=experiment_step(command,goal,request.speed,dt);
-                mavlink_set_position_ned(home.x+command.x,home.y+command.y,target_z,home.heading);
+                mavlink_set_position_ned(home.x+command.x,home.y+command.y,target_z,yaw_sp(home.heading,yaw_rel));
                 float error=hypotf(d.x-home.x-goal.x,d.y-home.y-goal.y);
                 if (experiment_settled(error,hypotf(d.vx,d.vy),0.1f) &&
                     hypotf(command.x-goal.x,command.y-goal.y)<0.001f) {

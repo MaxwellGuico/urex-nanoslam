@@ -147,7 +147,29 @@ menu "Drone Configuration"
           single noisy ToF zones caused false aborts. ToF freshness, PX4
           telemetry and clock-sync health checks still abort when off.
 
-    config EXPERIMENT_TOUCHDOWN_DISARM
+    config EXPERIMENT_YAW_TO_TRAVEL
+        bool "Yaw to face the direction of travel on each leg"
+        depends on EXPERIMENT_MISSION_ENABLED
+        default n
+        help
+          Off: the nose holds the takeoff heading all flight. On: at the start
+          of each leg the drone turns on the spot to face the next corner
+          (ramped at EXPERIMENT_YAW_RATE_DPS), starts moving only once its
+          heading is within 2 deg and its yaw rate below 3 deg/s, and flies
+          the leg nose-first. The first hover (wall-heading references) is
+          flown at the takeoff heading, and before landing it turns back to
+          the takeoff heading.
+
+    config EXPERIMENT_YAW_RATE_DPS
+        int "Corner turn rate (deg/s)"
+        depends on EXPERIMENT_YAW_TO_TRAVEL
+        range 5 90
+        default 30
+        help
+          Rate the ESP ramps the yaw setpoint at. PX4 does not rate-limit an
+          offboard yaw step (MPC_YAWRAUTO_MAX is for auto modes). Wall-heading
+          skips ToF frames above 10 deg/s, so it is blind during a turn.
+
         bool "Cut the motors at touchdown (forced disarm) during an experiment landing"
         depends on EXPERIMENT_MISSION_ENABLED
         default y
