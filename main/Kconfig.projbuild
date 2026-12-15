@@ -202,6 +202,20 @@ menu "Drone Configuration"
           the LEFT of sensor N.  Set this to the index of the sensor that faces
           the drone's nose.
 
+    config TOF_RING_CAL
+        bool "Apply the measured ToF sensor angle calibration (drone 8 only)"
+        default y
+        help
+          Adds a measured offset to each sensor's heading (clockwise from the
+          nose). On drone 8 every sensor points ~3 deg further clockwise than
+          its nominal 45 deg step, relative to the direction the drone flies
+          (ring or flow-sensor mounting). Measured 2026-12-15 from the Vicon
+          flights of 2026-12-10 (runs 2, 5) and 2026-12-15 (run 3): each sensor
+          frame's reported wall angle vs the true one; same on both days and at
+          every viewing angle. Only applied when DRONE_ID is 8; other drones
+          keep the nominal angles. Re-measure if the ring or the flow sensor is
+          remounted.
+
     config TCA_SDA_GPIO_PORT
         int "GPIO I2C SDA"
         range 0 50

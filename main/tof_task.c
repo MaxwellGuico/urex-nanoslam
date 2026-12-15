@@ -26,6 +26,17 @@ _Static_assert(VL53L5CX_NB_TARGET_PER_ZONE==1, "Ring acquisition requires one ta
 // ---------------------------------------------------------------------------
 static float SENSOR_ANGLES[TOF_SENSOR_COUNT];
 
+/* Measured per-sensor heading offsets (deg, clockwise), drone 8, 2026-12-15:
+ * reported vs true wall angle per sensor frame on the Vicon flights of Dec 10
+ * and Dec 15 (Kconfig TOF_RING_CAL). Added to the nominal 45 deg steps. */
+#if defined(CONFIG_TOF_RING_CAL) && CONFIG_DRONE_ID == 8
+#define TOF_RING_CAL_ACTIVE 1
+static const float SENSOR_CAL_DEG[TOF_SENSOR_COUNT] = { 3.66f, 3.80f, 3.13f, 2.51f, 3.53f, 3.25f, 1.12f, 2.91f };
+#else
+#define TOF_RING_CAL_ACTIVE 0
+static const float SENSOR_CAL_DEG[TOF_SENSOR_COUNT] = { 0 };
+#endif
+
 // ---------------------------------------------------------------------------
 // Shared scan state — written by tof_task, read by mission_task
 // ---------------------------------------------------------------------------
@@ -349,10 +360,16 @@ void tof_task_init(void)
     memset(s_last_reinit_ms, 0, sizeof(s_last_reinit_ms));
     s_ring_frame_ready_reported = false;
 
-    // Compute CCW sensor angles from front sensor index
+    // Sensor headings, clockwise from the nose (sensors are mounted CCW, so
+    // sensor N+1 is 45 deg left of sensor N), plus the measured calibration.
     for (int i = 0; i < TOF_SENSOR_COUNT; i++) {
-        SENSOR_ANGLES[i] = (float)(((TOF_FRONT_SENSOR_IDX - i) * 45 % 360 + 360) % 360);
+        float a = (float)(((TOF_FRONT_SENSOR_IDX - i) * 45 % 360 + 360) % 360) + SENSOR_CAL_DEG[i];
+        SENSOR_ANGLES[i] = fmodf(a + 360.0f, 360.0f);
     }
+    ESP_LOGI(TAG, "ToF sensor angle calibration %s: S0..S7 %+.2f %+.2f %+.2f %+.2f %+.2f %+.2f %+.2f %+.2f deg",
+             TOF_RING_CAL_ACTIVE ? "on (drone 8)" : "off",
+             SENSOR_CAL_DEG[0], SENSOR_CAL_DEG[1], SENSOR_CAL_DEG[2], SENSOR_CAL_DEG[3],
+             SENSOR_CAL_DEG[4], SENSOR_CAL_DEG[5], SENSOR_CAL_DEG[6], SENSOR_CAL_DEG[7]);
 
     s_records = xQueueCreate(64, sizeof(tof_record_t));
     configASSERT(s_records != NULL);
