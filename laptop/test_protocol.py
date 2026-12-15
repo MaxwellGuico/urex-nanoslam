@@ -83,3 +83,19 @@ def test_tof_integration_extension():
     assert parse_telemetry(raw + struct.pack("<H", 0)).battery_v is None
     # 165-byte packets from older firmware have no integration field
     assert parse_telemetry(raw[:165]).tof_integration_ms is None
+
+
+def test_head_packet_roundtrip():
+    """Wall-direction heading state packet (main/wifi_task.c, type 0x48)."""
+    from experiment_protocol import HEAD_FIELDS, parse_head
+    raw = struct.pack('<BBIQ5fBBII', 0x48, 8, 0xDEADBEEF, 123456789012, 12.5, -1.25, -0.05, 98.7, 8.2, 2, 1, 2524, 2555)
+    assert len(raw) == 44
+    h = parse_head(raw)
+    assert h is not None
+    assert (h['drone_id'], h['boot_id'], h['esp_us'], h['nref'], h['sending'], h['matched'], h['seen']) == \
+        (8, 0xDEADBEEF, 123456789012, 2, 1, 2524, 2555)
+    assert h['psi_deg'] == pytest.approx(12.5) and h['corr_deg'] == pytest.approx(-1.25)
+    assert h['rate_dps'] == pytest.approx(-0.05) and h['ref0_deg'] == pytest.approx(98.7)
+    assert list(h) == list(HEAD_FIELDS)
+    assert parse_head(raw[:-1]) is None            # truncated
+    assert parse_head(b'\x01' + raw[1:]) is None   # telemetry, not a head packet

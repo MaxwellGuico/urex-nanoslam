@@ -13,6 +13,7 @@
 
 /* Packet type bytes */
 #define WIFI_PKT_TELEM       0x01
+#define WIFI_PKT_HEAD        0x48   /* wall-direction heading state (head_task.h) */
 #define WIFI_PKT_CMD         0x02
 #define WIFI_PKT_TOF_RECORD  0x05
 #define WIFI_PKT_TOF_DEBUG   0x03   /* debug: one raw ring-sensor 8×8 frame */
@@ -181,6 +182,19 @@ typedef struct __attribute__((packed)) {
 
 /* Initialise WiFi station and start background connection/reconnect.
  * Returns without waiting for an IP so sensing and localization can start. */
+/* Wall-direction heading state, 10 Hz on the telemetry port (CONFIG_HEAD_ENABLED);
+ * laptop/experiment_protocol.py parse_head(). */
+typedef struct __attribute__((packed)) {
+    uint8_t  pkt_type;          /* WIFI_PKT_HEAD */
+    uint8_t  drone_id;
+    uint32_t boot_id;
+    uint64_t esp_us;
+    float    psi_deg, corr_deg, rate_dps, ref0_deg, ref1_deg;
+    uint8_t  nref, sending;
+    uint32_t matched, seen;
+} wifi_head_pkt_t;
+_Static_assert(sizeof(wifi_head_pkt_t) == 44, "laptop parse_head expects 44 bytes");
+
 void wifi_task_init(void);
 
 /* FreeRTOS task entry — pin to Core 0, Priority 2.

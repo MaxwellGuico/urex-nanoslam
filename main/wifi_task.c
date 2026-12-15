@@ -6,6 +6,7 @@
 #include "tof_task.h"
 #include "experiment_task.h"
 #include "loc_task.h"
+#include "head_task.h"
 #include "esp_random.h"
 
 #include "freertos/FreeRTOS.h"
@@ -470,6 +471,20 @@ void wifi_task(void *arg)
         pkt.boot_id=s_boot_id;
         /* ---- Send telemetry ---- */
         send(tx_sock, &pkt, sizeof(pkt), MSG_DONTWAIT);
+
+#if CONFIG_HEAD_ENABLED
+        /* ---- Wall-direction heading state, 10 Hz (laptop: head.csv) ---- */
+        static int64_t last_head_us;
+        if (tick_us - last_head_us >= 100000) {
+            last_head_us = tick_us;
+            head_state_t h = head_get_state();
+            wifi_head_pkt_t hp = { .pkt_type = WIFI_PKT_HEAD, .drone_id = CONFIG_DRONE_ID, .boot_id = s_boot_id,
+                                   .esp_us = h.esp_us, .psi_deg = h.psi_deg, .corr_deg = h.corr_deg,
+                                   .rate_dps = h.rate_dps, .ref0_deg = h.ref_deg[0], .ref1_deg = h.ref_deg[1],
+                                   .nref = h.nref, .sending = h.sending, .matched = h.matched, .seen = h.seen };
+            send(tx_sock, &hp, sizeof(hp), MSG_DONTWAIT);
+        }
+#endif
 
         /* ---- Send all raw ToF frames, preserving each acquisition time ---- */
 #if CONFIG_TOF_LEGACY_DEBUG && !CONFIG_EXPERIMENT_WITHOUT_TOF

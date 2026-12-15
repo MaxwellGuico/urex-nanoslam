@@ -34,6 +34,12 @@
 
 static const char *TAG = "head";
 
+#if CONFIG_HEAD_SEND
+#define HEAD_SEND 1
+#else
+#define HEAD_SEND 0              /* logging-only build: CONFIG_HEAD_SEND is undefined */
+#endif
+
 #define HEAD_FRAME_QUEUE   32
 #define HEAD_SEND_US       40000          /* 25 Hz: EKF2 needs EV samples < 200 ms apart */
 #define HEAD_DEG2RAD       0.017453292519943295f
@@ -57,7 +63,7 @@ void head_task_init(void) {
     tof_set_frame_hook(frame_hook);
     ESP_LOGI(TAG, "wall-direction heading on: %s, yaw std %.2f deg, frame queue %d x %u bytes, "
              "internal heap free %u",
-             CONFIG_HEAD_SEND ? "sending to PX4 (EKF2_EV_CTRL must be 8)" : "LOGGING ONLY (nothing sent)",
+             HEAD_SEND ? "sending to PX4 (EKF2_EV_CTRL must be 8)" : "LOGGING ONLY (nothing sent)",
              CONFIG_HEAD_YAW_STD_CDEG / 100.0, HEAD_FRAME_QUEUE, (unsigned)sizeof(tof_record_t),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
@@ -69,6 +75,7 @@ head_state_t head_get_state(void) {
     return out;
 }
 
+#if HEAD_SEND
 static void send_yaw(const drone_state_t *d, float yaw, uint64_t now_us) {
     const float std = CONFIG_HEAD_YAW_STD_CDEG / 100.0f * HEAD_DEG2RAD;
     float cov[3][3] = { { 1e3f, 0, 0 }, { 0, 1e3f, 0 }, { 0, 0, std * std } };
@@ -76,6 +83,7 @@ static void send_yaw(const drone_state_t *d, float yaw, uint64_t now_us) {
     ev_pack(&msg, OBC_SYSID, OBC_COMPID, now_us, (loc_pose_t){ d->x, d->y, yaw }, cov, d->z, d->roll, d->pitch);
     mavlink_send_message(&msg);
 }
+#endif
 
 void head_task(void *arg) {
     (void)arg;
@@ -104,7 +112,7 @@ void head_task(void *arg) {
             last_send = now_us;
             float yaw;
             sending = hl_yaw(&s_hl, now, &yaw);
-#if CONFIG_HEAD_SEND
+#if HEAD_SEND
             if (sending) send_yaw(&d, yaw, now_us);
 #endif
             xSemaphoreTake(s_mutex, portMAX_DELAY);

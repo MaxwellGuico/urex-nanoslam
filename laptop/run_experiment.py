@@ -23,7 +23,7 @@ from contextlib import ExitStack
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'common'))
 from protocol import TelemetryPacket, parse_telemetry, CommandPacket, build_command, CMD_LAND
-from experiment_protocol import decode_native, build_experiment, mission_waypoints, PHASES
+from experiment_protocol import decode_native, build_experiment, mission_waypoints, PHASES, HEAD_FIELDS, parse_head
 from run_naming import next_run_name, profile_label
 
 TELEM_FIELDS=['host_receive_ns','host_monotonic_ns','source_ip']+[f.name for f in fields(TelemetryPacket)]
@@ -234,6 +234,13 @@ def main(argv=None):
             events=stack.enter_context((directory/'events.jsonl').open('x'))
             telem_handle=stack.enter_context((directory/'telemetry.csv').open('x',newline=''))
             tw=csv.DictWriter(telem_handle,fieldnames=TELEM_FIELDS); tw.writeheader()
+            head_writer=[]   # head.csv, opened at the first wall-heading packet (CONFIG_HEAD_ENABLED builds)
+            def write_head(h,received):
+                if not head_writer:
+                    hw=csv.DictWriter(stack.enter_context((directory/'head.csv').open('x',newline='')),
+                                      fieldnames=('host_receive_ns',)+HEAD_FIELDS); hw.writeheader()
+                    head_writer.append(hw)
+                head_writer[0].writerow(dict(h,host_receive_ns=received))
             if args.record_tof:
                 fw=csv.DictWriter(stack.enter_context((directory/'tof.csv').open('x',newline='')),
                                   fieldnames=TOF_FIELDS,extrasaction='ignore'); fw.writeheader()
@@ -262,6 +269,11 @@ def main(argv=None):
                             received=time.time_ns(); mono=time.monotonic_ns(); now=time.monotonic()
                             ip=address[0]
                             if source and source!=ip: continue
+                            if key.data=='telemetry' and data[:1]==b'\x48':
+                                h=parse_head(data)
+                                if h is not None and h['drone_id']==args.drone_id: write_head(h,received)
+                                elif h is None: stats['malformed_packets']+=1
+                                continue
                             packet=parse_telemetry(data) if key.data=='telemetry' else None
                             frame=decode_native(data) if key.data=='tof' else None
                             if packet is None and frame is None:

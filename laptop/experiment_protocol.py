@@ -99,3 +99,18 @@ def build_experiment(mission_id: int, mode: str, width=1., length=1., altitude=.
         if not math.isfinite(value) or not low<=value<=high: raise ValueError('Mission parameters outside firmware limits')
     command=COMMAND.pack(2,7,MODE_CODES[mode],mission_id,width,length,altitude,speed)
     return command+bytes([laps]) if laps is not None else command
+
+
+# Wall-direction heading state (main/wifi_task.c, CONFIG_HEAD_ENABLED), 10 Hz on the
+# telemetry port: type 0x48, drone_id, boot_id, esp_us, psi, corr, rate, ref0, ref1 (deg,
+# deg/s), nref, sending, matched, seen.
+HEAD = struct.Struct('<BBIQ5fBBII')
+HEAD_TYPE = 0x48
+HEAD_FIELDS = ('drone_id', 'boot_id', 'esp_us', 'psi_deg', 'corr_deg', 'rate_dps', 'ref0_deg', 'ref1_deg',
+               'nref', 'sending', 'matched', 'seen')
+
+
+def parse_head(data: bytes) -> dict | None:
+    if len(data) != HEAD.size or data[0] != HEAD_TYPE:
+        return None
+    return dict(zip(HEAD_FIELDS, HEAD.unpack(data)[1:]))

@@ -282,3 +282,20 @@ def test_prepare_loc_rejects_slam_and_no_tof(tmp_path):
     for extra in (['--profile','8x8_15','--slam'],['--profile','off']):
         r=subprocess.run([sys.executable,str(script),'--stage','rectangle','--loc','ndt',*extra],capture_output=True,text=True)
         assert r.returncode!=0
+
+
+@pytest.mark.parametrize('flag,suffix,send', [('--head','head','y'),('--head-log-only','headlog','n')])
+def test_prepare_head_builds(tmp_path, flag, suffix, send):
+    script=copy_prepare(tmp_path); write_secrets(tmp_path)
+    subprocess.run([sys.executable,str(script),'--stage','rectangle','--profile','8x8_15',flag],
+                   check=True,capture_output=True)
+    lines=(tmp_path/f'build-experiments/rectangle-8x8_15-{suffix}/sdkconfig').read_text().splitlines()
+    assert 'CONFIG_HEAD_ENABLED=y' in lines
+    assert (f'CONFIG_HEAD_SEND={send}' if send=='y' else '# CONFIG_HEAD_SEND is not set') in lines
+    assert not any(l.startswith('CONFIG_NANOSLAM_EKF2_FEEDBACK=y') for l in lines)
+
+@pytest.mark.parametrize('extra', [['--profile','off'],['--loc','mcl'],['--head-log-only']])
+def test_prepare_head_refuses(tmp_path, extra):
+    script=copy_prepare(tmp_path); write_secrets(tmp_path)
+    r=subprocess.run([sys.executable,str(script),'--stage','rectangle','--head',*extra],capture_output=True,text=True)
+    assert r.returncode!=0 and 'unrecognized' not in r.stderr and '--head' in r.stderr

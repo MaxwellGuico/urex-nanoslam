@@ -34,6 +34,12 @@ def main():
                     help='Also stream raw 8x8 frames of all sensors to the laptop on UDP 5007 at 10 Hz '
                          '(CONFIG_TOF_LEGACY_DEBUG) for laptop/tof_heatmap.py and laptop/tof_bench_capture.py; '
                          'needs --profile 8x8_15')
+    ap.add_argument('--head',action='store_true',
+                    help='Wall-direction heading (main/head_task.c): heading corrected from wall directions and '
+                         'sent to PX4 as yaw-only external vision (PX4 EKF2_EV_CTRL = 8); state to head.csv. '
+                         'Mission stages only, needs a ToF profile, not with --loc')
+    ap.add_argument('--head-log-only',action='store_true',
+                    help='As --head but nothing is sent to PX4 (logging-only flight)')
     ap.add_argument('--name',help='Suffix for the build directory, keeping other builds intact')
     ap.add_argument('--build',action='store_true',help='Build after preparing; source ESP-IDF export.sh first')
     args=ap.parse_args()
@@ -42,6 +48,13 @@ def main():
     without_tof=args.profile=='off'
     if without_tof and args.stage in ('manual','record'):
         ap.error('--profile off requires --stage takeoff-land or rectangle')
+    if args.head and args.head_log_only:
+        ap.error('use --head or --head-log-only, not both')
+    head=args.head or args.head_log_only
+    if head and (args.profile=='off' or args.stage not in ('takeoff-land','rectangle')):
+        ap.error('--head / --head-log-only need a mission stage (takeoff-land, rectangle) and a ToF profile')
+    if head and args.loc:
+        ap.error('--head / --head-log-only cannot be combined with --loc: both send external vision to EKF2')
     if args.loc and (args.slam or args.profile=='off'):
         ap.error('--loc needs a ToF profile and cannot be combined with --slam')
     if args.tof_debug and args.profile!='8x8_15':
@@ -66,7 +79,7 @@ def main():
     for line in secrets_file.read_text().splitlines():
         if line.startswith('CONFIG_') and '=' in line:
             key,value=line.split('=',1); secrets[key]=value
-    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-loc-"+args.loc if args.loc else ""}{"-"+args.loc_map if args.loc and args.loc_map else ""}{"-start" if args.loc and args.loc_start else ""}{"-"+args.name if args.name else ""}'
+    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-loc-"+args.loc if args.loc else ""}{"-"+args.loc_map if args.loc and args.loc_map else ""}{"-start" if args.loc and args.loc_start else ""}{"-head" if args.head else ""}{"-headlog" if args.head_log_only else ""}{"-"+args.name if args.name else ""}'
     directory.mkdir(parents=True,exist_ok=True)
     config=directory/'sdkconfig'
     # Start with the local working hardware/network settings; never print credentials.
@@ -79,6 +92,8 @@ def main():
         'CONFIG_TOF_GRID_SIZE':str(side),'CONFIG_TOF_RATE_HZ':str(hz),
         'CONFIG_TOF_LEGACY_DEBUG':'y' if args.tof_debug else 'n','CONFIG_DATA_TELEM_HZ':'100',
         'CONFIG_PX4_POSE_RATE_HZ':'100',
+        'CONFIG_HEAD_ENABLED':'y' if head else 'n',
+        **({'CONFIG_HEAD_SEND':'y' if args.head else 'n'} if head else {}),
         **({'CONFIG_NANOSLAM_RECORD_INTERVAL_MS':str(args.slam_interval_ms)} if args.slam_interval_ms else {}),
         **({'CONFIG_TOF_INTEGRATION_MS':str(args.tof_integration_ms)} if args.tof_integration_ms else {}),
         'CONFIG_VL53L5CX_NB_TARGET_PER_ZONE':'1',
@@ -117,7 +132,7 @@ def main():
     lines += [f'{k}={v}' for k,v in secrets.items()]
     config.write_text('\n'.join(lines)+'\n'); os.chmod(config,0o600)
     label='ToF OFF (no obstacle checks)' if without_tof else f'{side}x{side} {hz} Hz'
-    print(f"Prepared {args.stage}, {label}{', NanoSLAM on' if args.slam else ''}{', localisation '+args.loc if args.loc else ''}: {config}")
+    print(f"Prepared {args.stage}, {label}{', NanoSLAM on' if args.slam else ''}{', localisation '+args.loc if args.loc else ''}{', wall heading (sending to PX4)' if args.head else ''}{', wall heading LOGGING ONLY' if args.head_log_only else ''}: {config}")
     if args.build:
         return subprocess.call([str(ROOT/'scripts/idf_logged.sh'),'-B',str(directory),'-D',f'SDKCONFIG={config}','build'],cwd=ROOT)
     return 0
