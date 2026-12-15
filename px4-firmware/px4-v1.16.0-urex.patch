@@ -43,6 +43,21 @@ index a81fe930f5..4e374777c2 100644
  				working_segment_size = packet_size - PACKET_SIZE_TYPE_SIZE;
  
  				if (working_index + working_segment_size + CRC_SIZE > CRSF_MAX_PACKET_LEN) {
+diff --git a/src/modules/ekf2/EKF/aid_sources/optical_flow/optical_flow_control.cpp b/src/modules/ekf2/EKF/aid_sources/optical_flow/optical_flow_control.cpp
+index 906e755a2f..2a66393fda 100644
+--- a/src/modules/ekf2/EKF/aid_sources/optical_flow/optical_flow_control.cpp
++++ b/src/modules/ekf2/EKF/aid_sources/optical_flow/optical_flow_control.cpp
+@@ -153,7 +153,9 @@ void Ekf::controlOpticalFlowFusion(const imuSample &imu_delayed)
+ 				&& is_magnitude_good
+ 				&& is_tilt_good
+ 				&& (_flow_counter > 10)
+-				&& (isTerrainEstimateValid() || isHorizontalAidingActive())
++				// URex patch: with range as the height reference the ground is the datum
++				// (terrain is fixed at 0), so the terrain is known; 1.16.0 never starts flow otherwise.
++				&& (isTerrainEstimateValid() || isHorizontalAidingActive() || (_height_sensor_ref == HeightSensor::RANGE))
+ 				&& isTimedOut(_aid_src_optical_flow.time_last_fuse, (uint64_t)2e6); // Prevent rapid switching
+ 
+ 		// If the height is relative to the ground, terrain height cannot be observed.
 diff --git a/src/modules/mavlink/mavlink_params.c b/src/modules/mavlink/mavlink_params.c
 index 8a793f5e5f..dbf6655928 100644
 --- a/src/modules/mavlink/mavlink_params.c
