@@ -66,6 +66,9 @@ void head_task_init(void) {
              HEAD_SEND ? "sending to PX4 (EKF2_EV_CTRL must be 8)" : "LOGGING ONLY (nothing sent)",
              CONFIG_HEAD_YAW_STD_CDEG / 100.0, HEAD_FRAME_QUEUE, (unsigned)sizeof(tof_record_t),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+#if CONFIG_HEAD_BENCH
+    ESP_LOGW(TAG, "BENCH MODE: references 3 s after boot, then heading sent while disarmed. Not a flight build.");
+#endif
 }
 
 head_state_t head_get_state(void) {
@@ -101,6 +104,9 @@ void head_task(void *arg) {
             last_att = d.att_boot_ms;
         }
         experiment_status_t es = experiment_status();
+#if CONFIG_HEAD_BENCH
+        hl_bench(&s_hl, now, d.heading);
+#endif
         hl_mission(&s_hl, now, es.phase, es.corner, d.heading);
         while (have) {
             if (r.sensor < TOF_SENSOR_COUNT)

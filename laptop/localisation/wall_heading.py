@@ -386,8 +386,11 @@ def main(argv=None):
              odometry=dict(max_heading_deg=float(np.abs(oerr).max()), rms_heading_deg=float(np.sqrt((oerr ** 2).mean()))),
              references=[[m, n] for m, n in r['refs']], matched=int(r['M'].sum()))
     (out / 'summary.json').write_text(json.dumps(s, indent=2))
-    print(f"heading error: wall headings max {s['max_heading_deg']:.2f} rms {s['rms_heading_deg']:.2f} deg; "
-          f"odometry max {s['odometry']['max_heading_deg']:.2f} rms {s['odometry']['rms_heading_deg']:.2f} deg")
+    print(f"heading error vs Vicon:\n"
+          f"  as flown (this flight's EKF2 heading, 'odometry'): max {s['odometry']['max_heading_deg']:.2f} "
+          f"rms {s['odometry']['rms_heading_deg']:.2f} deg   <- flight B is scored on this\n"
+          f"  replay (wall correction added to that heading):    max {s['max_heading_deg']:.2f} "
+          f"rms {s['rms_heading_deg']:.2f} deg   <- flights without onboard correction (A, old runs)")
     try:
         import matplotlib
         matplotlib.use('Agg')

@@ -11,6 +11,7 @@ static void reset(head_logic_t *h) {
     h->stage = HL_IDLE;
     h->psi_deg = 0.0;
     h->seed_t0 = 0.0;
+    h->bench = false;
 }
 
 void hl_init(head_logic_t *h) {
@@ -24,7 +25,7 @@ void hl_attitude(head_logic_t *h, uint32_t att_boot_ms, float yawspeed_rad_s, fl
         h->stage = HL_ARMED;
         h->psi_deg = ekf_heading_rad * 180.0 / HL_PI;
         h->att_ms = att_boot_ms;
-    } else if (!armed) {
+    } else if (!armed && !h->bench) {
         h->stage = HL_IDLE;
     } else {
         uint32_t dt_ms = att_boot_ms - h->att_ms;
@@ -35,12 +36,32 @@ void hl_attitude(head_logic_t *h, uint32_t att_boot_ms, float yawspeed_rad_s, fl
 }
 
 void hl_mission(head_logic_t *h, double t_s, uint8_t phase, uint8_t corner, float ekf_heading_rad) {
+    if (h->bench) return;
     bool first_hover = phase == HL_PHASE_DWELL && corner == 0;
+    if (h->stage == HL_RUN && phase != HL_PHASE_DWELL && phase != HL_PHASE_LEG) {
+        h->stage = HL_DONE;      /* landing etc.: as the validated replay, which ends at LAND */
+        return;
+    }
     if (h->stage == HL_ARMED && first_hover) {
         h->stage = HL_SEED;
         h->seed_t0 = t_s;
         h->psi_deg = ekf_heading_rad * 180.0 / HL_PI;   /* nothing sent yet: EKF2 heading = gyro */
     } else if (h->stage == HL_SEED && !first_hover) {
+        wh_seed_finish(&h->wh);
+        wh_advance(&h->wh, t_s);
+        h->stage = HL_RUN;
+    }
+}
+
+void hl_bench(head_logic_t *h, double t_s, float ekf_heading_rad) {
+    if (h->armed) return;
+    if (!h->bench && h->stage == HL_IDLE) {
+        reset(h);
+        h->bench = true;
+        h->stage = HL_SEED;
+        h->seed_t0 = t_s;
+        h->psi_deg = ekf_heading_rad * 180.0 / HL_PI;
+    } else if (h->bench && h->stage == HL_SEED && t_s >= h->seed_t0 + HL_BENCH_SEED_S) {
         wh_seed_finish(&h->wh);
         wh_advance(&h->wh, t_s);
         h->stage = HL_RUN;

@@ -5,16 +5,23 @@
  *   first hover -> (mission DWELL, corner 0) psi re-anchored to EKF2's heading;
  *                  wall directions from 0.5 s in become the references
  *   leaving it  -> references fixed, every later wall segment corrects heading
+ *   legs over   -> (mission leaves DWELL/LEG: landing, done, abort, pilot) nothing
+ *                  more is used or sent; near the floor a segment can be the floor
  *   disarming   -> nothing is sent
+ * Bench mode (hl_bench, CONFIG_HEAD_BENCH): disarmed, no mission: references from
+ * HL_BENCH_SEED_S s after the first call, then RUN, so EKF2's acceptance can be
+ * checked with the drone in hand. Arming ends bench mode (normal reset).
  * psi integrates PX4's yaw rate (ATTITUDE yawspeed) over PX4 time; it never reads
  * EKF2's heading after the hover, which our own yaw would otherwise feed back into. */
 #include "wall_heading.h"
 
 #define HL_PHASE_DWELL 5        /* experiment_task.h EXP_DWELL */
+#define HL_PHASE_LEG   6        /* experiment_task.h EXP_LEG */
+#define HL_BENCH_SEED_S 3.0
 #define HL_SEED_DELAY_S 0.5
 #define HL_MAX_ATT_GAP_MS 200
 
-typedef enum { HL_IDLE, HL_ARMED, HL_SEED, HL_RUN } hl_stage_t;
+typedef enum { HL_IDLE, HL_ARMED, HL_SEED, HL_RUN, HL_DONE } hl_stage_t;
 
 typedef struct {
     wh_t wh;
@@ -23,6 +30,7 @@ typedef struct {
     double psi_deg;
     uint32_t att_ms;
     double seed_t0;
+    bool bench;
 } head_logic_t;
 
 void hl_init(head_logic_t *h);
@@ -33,5 +41,7 @@ void hl_mission(head_logic_t *h, double t_s, uint8_t phase, uint8_t corner, floa
 /* One ToF sensor frame at t_s (ESP seconds). Returns true if it held a wall segment. */
 bool hl_frame(head_logic_t *h, double t_s, const int16_t dist_mm[64], const uint8_t status[64],
               float sensor_yaw_deg);
+/* Bench mode, call every loop in CONFIG_HEAD_BENCH builds (see above). */
+void hl_bench(head_logic_t *h, double t_s, float ekf_heading_rad);
 /* Heading to send to PX4 now (rad, (-pi, pi]), or false if nothing should be sent. */
 bool hl_yaw(const head_logic_t *h, double t_s, float *yaw_rad);

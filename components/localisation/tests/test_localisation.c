@@ -624,6 +624,45 @@ static void test_hl_rearm_resets(void) {
     CHECK(!hl_yaw(&h, 31.0, &yaw));
 }
 
+static void test_hl_stops_after_the_legs(void) {
+    float d[8] = { 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500 };
+    int16_t dist[64]; uint8_t st[64]; wh_frame(d, dist, st);
+    head_logic_t h; hl_init(&h);
+    hl_attitude(&h, 1000, 0.0f, 0.0f, true);
+    hl_mission(&h, 10.0, HL_DWELL, 0, 0.0f);
+    hl_wall_frames(&h, 10.0, 13.0, dist, st);
+    hl_mission(&h, 13.0, HL_LEG, 1, 0.0f);
+    hl_frame(&h, 13.05, dist, st, 0.0f);
+    float yaw;
+    CHECK(hl_yaw(&h, 13.1, &yaw));
+    hl_mission(&h, 13.2, 7 /* EXP_LAND */, 4, 0.0f);
+    CHECK(!hl_yaw(&h, 13.3, &yaw));                              /* landing: nothing sent */
+    uint32_t seen = h.wh.seen;
+    hl_frame(&h, 13.4, dist, st, 0.0f);                          /* floor / anything: not used */
+    CHECK(h.wh.seen == seen);
+}
+
+static void test_hl_bench_runs_without_arming(void) {
+    float d[8] = { 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500 };
+    int16_t dist[64]; uint8_t st[64]; wh_frame(d, dist, st);
+    head_logic_t h; hl_init(&h);
+    hl_attitude(&h, 1000, 0.0f, 0.1f, false);
+    float yaw;
+    hl_bench(&h, 1.0, 0.1f);                                     /* disarmed, no mission: seed */
+    hl_mission(&h, 1.0, 0, 0, 0.1f);                             /* mission idle must not stop it */
+    CHECK(h.stage == HL_SEED);
+    hl_wall_frames(&h, 1.0, 4.0, dist, st);
+    hl_bench(&h, 4.1, 0.1f);
+    hl_mission(&h, 4.1, 0, 0, 0.1f);
+    CHECK(h.stage == HL_RUN && h.wh.nref == 2);
+    hl_frame(&h, 4.15, dist, st, 0.0f);
+    CHECK(hl_yaw(&h, 4.2, &yaw));
+    CHECK(fabsf(yaw - 0.1f) < 0.01f);                            /* = EKF2 heading at the start */
+    hl_attitude(&h, 5000, 0.0f, 0.1f, true);                     /* armed: bench mode is over */
+    CHECK(h.stage == HL_ARMED && h.wh.nref == 0);
+    CHECK(!hl_yaw(&h, 5.1, &yaw));
+}
+
 int main(void) {
     load_vectors();
     load_map(LOC_MAP_NDT, "run11_ndt.bin");
@@ -669,6 +708,8 @@ int main(void) {
     RUN(test_hl_gyro_integration);
     RUN(test_hl_seed_then_send);
     RUN(test_hl_rearm_resets);
+    RUN(test_hl_stops_after_the_legs);
+    RUN(test_hl_bench_runs_without_arming);
     printf("%d/%d passed\n", g_run - g_failed, g_run);
     return g_failed ? 1 : 0;
 }

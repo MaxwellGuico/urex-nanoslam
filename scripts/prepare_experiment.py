@@ -40,6 +40,10 @@ def main():
                          'Mission stages only, needs a ToF profile, not with --loc')
     ap.add_argument('--head-log-only',action='store_true',
                     help='As --head but nothing is sent to PX4 (logging-only flight)')
+    ap.add_argument('--head-bench',action='store_true',
+                    help='As --head, plus bench mode: references 3 s after boot with no arming or mission, then '
+                         'heading sent to PX4, to check EKF2 accepts it with the drone in hand. Arming ends it; '
+                         'not a flight build')
     ap.add_argument('--name',help='Suffix for the build directory, keeping other builds intact')
     ap.add_argument('--build',action='store_true',help='Build after preparing; source ESP-IDF export.sh first')
     args=ap.parse_args()
@@ -48,9 +52,9 @@ def main():
     without_tof=args.profile=='off'
     if without_tof and args.stage in ('manual','record'):
         ap.error('--profile off requires --stage takeoff-land or rectangle')
-    if args.head and args.head_log_only:
-        ap.error('use --head or --head-log-only, not both')
-    head=args.head or args.head_log_only
+    if sum((args.head,args.head_log_only,args.head_bench))>1:
+        ap.error('use only one of --head, --head-log-only, --head-bench')
+    head=args.head or args.head_log_only or args.head_bench
     if head and (args.profile=='off' or args.stage not in ('takeoff-land','rectangle')):
         ap.error('--head / --head-log-only need a mission stage (takeoff-land, rectangle) and a ToF profile')
     if head and args.loc:
@@ -79,7 +83,7 @@ def main():
     for line in secrets_file.read_text().splitlines():
         if line.startswith('CONFIG_') and '=' in line:
             key,value=line.split('=',1); secrets[key]=value
-    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-loc-"+args.loc if args.loc else ""}{"-"+args.loc_map if args.loc and args.loc_map else ""}{"-start" if args.loc and args.loc_start else ""}{"-head" if args.head else ""}{"-headlog" if args.head_log_only else ""}{"-"+args.name if args.name else ""}'
+    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-loc-"+args.loc if args.loc else ""}{"-"+args.loc_map if args.loc and args.loc_map else ""}{"-start" if args.loc and args.loc_start else ""}{"-head" if args.head else ""}{"-headlog" if args.head_log_only else ""}{"-headbench" if args.head_bench else ""}{"-"+args.name if args.name else ""}'
     directory.mkdir(parents=True,exist_ok=True)
     config=directory/'sdkconfig'
     # Start with the local working hardware/network settings; never print credentials.
@@ -93,7 +97,8 @@ def main():
         'CONFIG_TOF_LEGACY_DEBUG':'y' if args.tof_debug else 'n','CONFIG_DATA_TELEM_HZ':'100',
         'CONFIG_PX4_POSE_RATE_HZ':'100',
         'CONFIG_HEAD_ENABLED':'y' if head else 'n',
-        **({'CONFIG_HEAD_SEND':'y' if args.head else 'n'} if head else {}),
+        **({'CONFIG_HEAD_SEND':'n' if args.head_log_only else 'y',
+            'CONFIG_HEAD_BENCH':'y' if args.head_bench else 'n'} if head else {}),
         **({'CONFIG_NANOSLAM_RECORD_INTERVAL_MS':str(args.slam_interval_ms)} if args.slam_interval_ms else {}),
         **({'CONFIG_TOF_INTEGRATION_MS':str(args.tof_integration_ms)} if args.tof_integration_ms else {}),
         'CONFIG_VL53L5CX_NB_TARGET_PER_ZONE':'1',
@@ -132,7 +137,7 @@ def main():
     lines += [f'{k}={v}' for k,v in secrets.items()]
     config.write_text('\n'.join(lines)+'\n'); os.chmod(config,0o600)
     label='ToF OFF (no obstacle checks)' if without_tof else f'{side}x{side} {hz} Hz'
-    print(f"Prepared {args.stage}, {label}{', NanoSLAM on' if args.slam else ''}{', localisation '+args.loc if args.loc else ''}{', wall heading (sending to PX4)' if args.head else ''}{', wall heading LOGGING ONLY' if args.head_log_only else ''}: {config}")
+    print(f"Prepared {args.stage}, {label}{', NanoSLAM on' if args.slam else ''}{', localisation '+args.loc if args.loc else ''}{', wall heading (sending to PX4)' if args.head else ''}{', wall heading LOGGING ONLY' if args.head_log_only else ''}{', wall heading BENCH MODE (not for flight)' if args.head_bench else ''}: {config}")
     if args.build:
         return subprocess.call([str(ROOT/'scripts/idf_logged.sh'),'-B',str(directory),'-D',f'SDKCONFIG={config}','build'],cwd=ROOT)
     return 0

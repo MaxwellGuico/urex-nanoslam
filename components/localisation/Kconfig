@@ -97,6 +97,16 @@ menu "Localisation"
           laptop, PX4 gets nothing). On = VISION_POSITION_ESTIMATE at 25 Hz;
           PX4 needs EKF2_EV_CTRL = 8 (yaw only).
 
+    config HEAD_BENCH
+        bool "Bench mode: start the heading without arming (not for flight)"
+        depends on HEAD_ENABLED
+        default n
+        help
+          Disarmed and without a mission, references are taken 3 s after boot
+          and the heading is then sent (if HEAD_SEND), so `listener
+          estimator_status_flags` can show cs_ev_yaw with the drone in hand.
+          Arming ends bench mode and the normal flight sequence applies.
+
     config HEAD_YAW_STD_CDEG
         int "Heading standard deviation sent to EKF2 (hundredths of a degree)"
         depends on HEAD_ENABLED

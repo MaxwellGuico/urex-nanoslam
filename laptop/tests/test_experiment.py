@@ -299,3 +299,18 @@ def test_prepare_head_refuses(tmp_path, extra):
     script=copy_prepare(tmp_path); write_secrets(tmp_path)
     r=subprocess.run([sys.executable,str(script),'--stage','rectangle','--head',*extra],capture_output=True,text=True)
     assert r.returncode!=0 and 'unrecognized' not in r.stderr and '--head' in r.stderr
+
+
+def test_prepare_head_bench_build(tmp_path):
+    script=copy_prepare(tmp_path); write_secrets(tmp_path)
+    subprocess.run([sys.executable,str(script),'--stage','rectangle','--profile','8x8_15','--head-bench'],
+                   check=True,capture_output=True)
+    lines=(tmp_path/'build-experiments/rectangle-8x8_15-headbench/sdkconfig').read_text().splitlines()
+    assert {'CONFIG_HEAD_ENABLED=y','CONFIG_HEAD_SEND=y','CONFIG_HEAD_BENCH=y'} <= set(lines)
+
+def test_prepare_flight_builds_have_no_bench(tmp_path):
+    script=copy_prepare(tmp_path); write_secrets(tmp_path)
+    subprocess.run([sys.executable,str(script),'--stage','rectangle','--profile','8x8_15','--head'],
+                   check=True,capture_output=True)
+    lines=(tmp_path/'build-experiments/rectangle-8x8_15-head/sdkconfig').read_text().splitlines()
+    assert '# CONFIG_HEAD_BENCH is not set' in lines

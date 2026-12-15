@@ -23,12 +23,10 @@ only, **B** heading sent to EKF2.
    | `SENS_FLOW_MINHGT` | 0.0 | 0.0 |
    | `MAV_RNG_OFFSET` | 0.02 | 0.02 |
 
-   **Known limit for flight B:** PX4 1.16 uses `EKF2_EVA_NOISE` as a *variance*
-   (`ev_yaw_control.cpp`: `max(orientation_var, ev_att_noise, 0.01²)`). At its
-   minimum 0.05 that is a 12.8° heading uncertainty, not our 0.5°, so EKF2 follows
-   our heading slowly (estimate ~15 s; at ~0.1°/s drift ~1.5° behind). A one-line
-   local PX4 patch (`sq(_params.ev_att_noise)`) makes it 2.9° (~3 s, ~0.3°).
-   Flight A does not depend on this.
+   **Flight B needs the patched PX4** `px4-firmware/micoair_h743-v2_v1.16.0-urex-20261215b.px4`:
+   stock 1.16 uses `EKF2_EVA_NOISE` as a variance in the yaw check (a ~13° floor at
+   0.05 instead of 2.9°), so EKF2 would follow our heading ~5x slower. Flight A
+   does not depend on it.
 
 ## Build and flash
 
@@ -36,7 +34,8 @@ only, **B** heading sent to EKF2.
 source ~/.espressif/tools/activate_idf_v6.0.2.sh
 python3 scripts/prepare_experiment.py --stage rectangle --profile 8x8_15 --head-log-only   # flight A
 python3 scripts/prepare_experiment.py --stage rectangle --profile 8x8_15 --head            # flight B
-D=build-experiments/rectangle-8x8_15-headlog        # or rectangle-8x8_15-head
+python3 scripts/prepare_experiment.py --stage rectangle --profile 8x8_15 --head-bench      # bench check only
+D=build-experiments/rectangle-8x8_15-headlog        # or rectangle-8x8_15-head / -headbench
 idf.py -B $D -D SDKCONFIG=$D/sdkconfig -p /dev/ttyACM0 flash monitor
 ```
 
@@ -51,15 +50,23 @@ head: wall-direction heading on: LOGGING ONLY (nothing sent) ...   (flight A)
 head: wall-direction heading on: sending to PX4 (EKF2_EV_CTRL must be 8) ...   (flight B)
 ```
 
-## Bench check (flight B build, props off, before flying B)
+## Bench check (before flight B, props off)
 
-Hold the drone at ~0.5 m in the start box. The heading only starts in a mission's
-first hover, so on the bench check that PX4 accepts the input path:
+Flash the bench build (`--head-bench`, below). With it the heading starts without
+arming: references 3 s after boot, then the heading goes to PX4.
 
-1. `listener estimator_status_flags`: `cs_opt_flow: True`, `cs_ev_pos: False`.
-2. After the first hover of flight B (check the log after landing): `cs_ev_yaw`
-   switched on once and stayed on while walls were visible; `vehicle_local_position`
-   has **no** xy reset at that moment (xy_reset_counter unchanged).
+1. PX4 on the patched firmware (`px4-firmware/micoair_h743-v2_v1.16.0-urex-20261215b.px4`),
+   `EKF2_EV_CTRL = 8`, `EKF2_EVA_NOISE = 0.05`.
+2. Boot with the drone in hand at ~0.5 m in the start box, facing two walls; hold
+   still 5 s. Monitor: `head: references: 2 (...); correcting`.
+3. QGC MAVLink console:
+   - `listener estimator_status_flags`: `cs_ev_yaw: True`, `cs_opt_flow: True`,
+     `cs_ev_pos: False`.
+   - `listener vehicle_local_position`: `xy_reset_counter` unchanged while EV yaw
+     starts (a heading reset is fine and tiny).
+4. Turn slowly by ~30° and back: `heading` follows, no jumps.
+5. **Reflash a flight build afterwards** (bench mode is not for flight; arming ends it,
+   but don't fly it).
 
 ## Flights
 
@@ -85,11 +92,19 @@ python3 laptop/localisation/wall_heading.py results/experiments/<run> \
     --ulg <the flight's PX4 log> --vicon results/vicon/<log>/vicon.csv --static-object -1.73 5.03
 ```
 
-- Flight A: the replay's heading error (`summary.json`, plot) is what flight B
-  should achieve. Its references should match `head.csv` `ref0_deg`/`ref1_deg`
-  to within ~1° (onboard psi is the integrated gyro rate, the replay uses EKF2's
-  heading, so small differences are expected).
-- Flight B: the same command scores the flight; heading truth is the Vicon track.
+The output has two lines:
 
-**Pass (flight B):** worst heading error ≤ 1.5°, landing closer to the takeoff spot
-than flow + gyro alone (Dec 15 run 3: 86 cm).
+- **as flown** (`summary.json` → `odometry`): the heading the drone actually used.
+- **replay**: the wall correction added on top of that heading. Meaningful only
+  when nothing was corrected onboard (flight A, old flights); for flight B it is
+  corrected twice and means nothing.
+
+- Flight A: the **replay** line is what flight B should achieve. Its references
+  should match `head.csv` `ref0_deg`/`ref1_deg` to within ~1° (onboard psi is the
+  integrated gyro rate, the replay uses EKF2's heading). In flight A `head.csv`
+  `sending` = 1 means "would send"; nothing reaches PX4.
+- Flight B: the **as flown** line is the result.
+
+**Pass (flight B):** "as flown" worst heading error ≤ 1.5° (`summary.json`
+`odometry.max_heading_deg`), landing closer to the takeoff spot than flow + gyro
+alone (Dec 15 run 3: 86 cm).
