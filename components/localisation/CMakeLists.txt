@@ -1,6 +1,6 @@
 # Onboard scan-to-map localisation (NDT, ICP, MCL, AMCL). Hardware-free, like
 # components/nanoslam; the task glue lives in main/loc_task.c.
-set(LOC_SOURCES map_loader.c localise.c ndt/ndt.c icp/icp_map.c mcl/mcl.c loc_gate.c loc_odom.c loc_init.c ev_sender.c)
+set(LOC_SOURCES map_loader.c localise.c ndt/ndt.c icp/icp_map.c mcl/mcl.c loc_gate.c loc_odom.c loc_init.c ev_sender.c wall_heading.c)
 set(LOC_INCLUDES ".")
 
 if(COMMAND idf_component_register)

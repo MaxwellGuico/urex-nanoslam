@@ -14,6 +14,7 @@
 #include "loc_gate.h"
 #include "loc_odom.h"
 #include "ev_sender.h"
+#include "wall_heading.h"
 
 static int g_failed, g_run;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); g_failed++; return; } } while (0)
@@ -455,6 +456,116 @@ static void test_static_bytes_reported(void) {
     CHECK(loc_static_bytes() < 64 * 1024);
 }
 
+/* --- wall-direction heading (wall_heading.h) ------------------------------ */
+
+static float wrap180f(float a) { a = fmodf(a + 90.0f, 180.0f); if (a < 0) a += 180.0f; return a - 90.0f; }
+static const float WH_COL_RAD[8] = { 0.343612f, 0.245437f, 0.147262f, 0.049087f, -0.049087f, -0.147262f, -0.245437f, -0.343612f };
+
+/* A frame whose centre rows (2-5) read depth_mm[col] (0 = no target) */
+static void wh_frame(const float depth_mm[8], int16_t dist[64], uint8_t status[64]) {
+    for (int z = 0; z < 64; z++) { dist[z] = 0; status[z] = 255; }
+    for (int row = 2; row < 6; row++)
+        for (int col = 0; col < 8; col++)
+            if (depth_mm[col] > 0) { dist[row * 8 + col] = (int16_t)lroundf(depth_mm[col]); status[row * 8 + col] = 5; }
+}
+
+static void test_wh_segment_face_on(void) {
+    float d[8] = { 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500 };
+    int16_t dist[64]; uint8_t st[64]; wh_frame(d, dist, st);
+    wh_segment_t s;
+    CHECK(wh_segment(dist, st, 0.0f, &s));
+    CHECK(fabsf(wrap180f(s.dir_deg - 90.0f)) < 0.5f);
+    CHECK(s.cols == 8);
+    CHECK(fabsf(s.dist_m - 1.537f) < 0.005f);
+}
+
+static void test_wh_segment_rejects_blind(void) {
+    float d[8] = { 0 };
+    int16_t dist[64]; uint8_t st[64]; wh_frame(d, dist, st);
+    for (int z = 0; z < 64; z++) dist[z] = 30;          /* the S7 hover pattern: ~30 mm, status 255 */
+    wh_segment_t s;
+    CHECK(!wh_segment(dist, st, 0.0f, &s));
+    float few[8] = { 1500, 1500, 1500, 1500, 0, 0, 0, 0 };   /* 4 columns: too few */
+    wh_frame(few, dist, st);
+    CHECK(!wh_segment(dist, st, 0.0f, &s));
+}
+
+static void test_wh_segment_largest_subset(void) {
+    float d[8] = { 1180, 1180, 1530, 1530, 1530, 1530, 1530, 1530 };   /* a block in front of the wall */
+    int16_t dist[64]; uint8_t st[64]; wh_frame(d, dist, st);
+    wh_segment_t s;
+    CHECK(wh_segment(dist, st, 0.0f, &s));
+    CHECK(s.cols == 6);
+    CHECK(fabsf(wrap180f(s.dir_deg - 90.0f)) < 1.0f);
+}
+
+static void test_wh_segment_slanted(void) {
+    /* wall x = d0 + y tan(20 deg) in the sensor frame (x axial, y right): recedes on the right */
+    float d[8], t20 = tanf(20.0f * 3.14159265f / 180.0f);
+    for (int c = 0; c < 8; c++) d[c] = 1500.0f / (1.0f - tanf(WH_COL_RAD[c]) * t20);
+    int16_t dist[64]; uint8_t st[64]; wh_frame(d, dist, st);
+    wh_segment_t s;
+    CHECK(wh_segment(dist, st, 0.0f, &s));
+    CHECK(fabsf(wrap180f(s.dir_deg - 70.0f)) < 0.5f);
+    CHECK(wh_segment(dist, st, 45.0f, &s));              /* sensor 45 deg clockwise: +45 */
+    CHECK(fabsf(wrap180f(s.dir_deg - 115.0f)) < 0.5f);
+}
+
+static void test_wh_seed_refs(void) {
+    wh_cfg_t c = wh_default_cfg(); wh_t w; wh_init(&w, &c);
+    for (int i = 0; i < 30; i++) { wh_seed_add(&w, 10.0f); wh_seed_add(&w, 100.0f); }
+    for (int i = 0; i < 3; i++) wh_seed_add(&w, 40.0f);
+    CHECK(wh_seed_finish(&w) == 2);
+    float a = fabsf(wrap180f(w.ref_deg[0] - 10.0f)) < 0.01f ? w.ref_deg[1] : w.ref_deg[0];
+    CHECK(fabsf(wrap180f(w.ref_deg[0] - 10.0f)) < 0.01f || fabsf(wrap180f(w.ref_deg[1] - 10.0f)) < 0.01f);
+    CHECK(fabsf(wrap180f(a - 100.0f)) < 0.01f);
+}
+
+static void test_wh_seam(void) {
+    wh_cfg_t c = wh_default_cfg(); wh_t w; wh_init(&w, &c);
+    for (int i = 0; i < 20; i++) wh_seed_add(&w, 0.5f);
+    CHECK(wh_seed_finish(&w) == 1);
+    float innov = 0;
+    CHECK(wh_observe(&w, 1.0, 179.5f, &innov));
+    CHECK(fabsf(innov - 1.0f) < 1e-3f);
+    CHECK(w.corr_deg > 0.0f && w.corr_deg < 0.02f);
+}
+
+static void test_wh_tracks_drift(void) {
+    wh_cfg_t c = wh_default_cfg(); wh_t w; wh_init(&w, &c);
+    for (int i = 0; i < 20; i++) { wh_seed_add(&w, 0.0f); wh_seed_add(&w, 90.0f); }
+    CHECK(wh_seed_finish(&w) == 2);
+    for (int k = 0; k <= 2000; k++) {                    /* 100 s, 20 segments/s */
+        double t = 0.05 * k;
+        float seen = (float)(-0.1 * t);                 /* gyro heading drifts: the wall seems to turn */
+        wh_observe(&w, t, (k & 1) ? seen + 90.0f : seen, NULL);
+    }
+    CHECK(fabsf(w.corr_deg - 10.0f) < 1.0f);
+}
+
+static void test_wh_stale_stops_send(void) {
+    wh_cfg_t c = wh_default_cfg(); wh_t w; wh_init(&w, &c);
+    for (int i = 0; i < 20; i++) wh_seed_add(&w, 0.0f);
+    CHECK(wh_seed_finish(&w) == 1);
+    for (int k = 0; k <= 200; k++) wh_observe(&w, 0.05 * k, -2.0f, NULL);   /* last match at t = 10 */
+    CHECK(wh_should_send(&w, 11.9));
+    CHECK(!wh_should_send(&w, 12.1));
+    wh_advance(&w, 12.0); float r12 = fabsf(w.rate_dps);
+    wh_advance(&w, 20.0); float r20 = fabsf(w.rate_dps);
+    CHECK(r12 > 0.0f && r20 < r12);
+    float innov = 0;
+    CHECK(wh_observe(&w, 20.05, -2.0f, &innov));        /* walls back: matches again, no jump */
+    CHECK(wh_should_send(&w, 20.1));
+}
+
+static void test_wh_no_refs_never_sends(void) {
+    wh_cfg_t c = wh_default_cfg(); wh_t w; wh_init(&w, &c);
+    CHECK(wh_seed_finish(&w) == 0);
+    CHECK(!wh_observe(&w, 1.0, 0.0f, NULL));
+    CHECK(!wh_should_send(&w, 1.0));
+    CHECK(w.corr_deg == 0.0f);
+}
+
 int main(void) {
     load_vectors();
     load_map(LOC_MAP_NDT, "run11_ndt.bin");
@@ -488,6 +599,15 @@ int main(void) {
     RUN(test_blob_truncated);
     RUN(test_blob_misaligned);
     RUN(test_blob_field_and_icp);
+    RUN(test_wh_segment_face_on);
+    RUN(test_wh_segment_rejects_blind);
+    RUN(test_wh_segment_largest_subset);
+    RUN(test_wh_segment_slanted);
+    RUN(test_wh_seed_refs);
+    RUN(test_wh_seam);
+    RUN(test_wh_tracks_drift);
+    RUN(test_wh_stale_stops_send);
+    RUN(test_wh_no_refs_never_sends);
     printf("%d/%d passed\n", g_run - g_failed, g_run);
     return g_failed ? 1 : 0;
 }
