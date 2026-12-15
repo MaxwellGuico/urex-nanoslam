@@ -378,10 +378,11 @@ static void test_extract_points_geometry(void) {
     /* Drone at (1, 2) facing north: sensor 1 looks east */
     scan_extract_points(&sc, 1.0f, 2.0f, 0.0f, pts);
     assert(pts->num == 1);
-    /* column 3 centre is +2.8 deg clockwise of the sensor axis */
-    float a = DEG(90 + 2.8125);
-    assert(fabsf(pts->items[0].x - (1.0f + cosf(a))) < 1e-3f);
-    assert(fabsf(pts->items[0].y - (2.0f + sinf(a))) < 1e-3f);
+    /* column 3 centre is +2.8 deg clockwise of the sensor axis; the reading
+     * is depth along the axis: 1 m east, then tan(2.8 deg) m further clockwise
+     * (south, i.e. -north) */
+    assert(fabsf(pts->items[0].x - (1.0f - tanf(DEG(2.8125)))) < 1e-3f);
+    assert(fabsf(pts->items[0].y - 3.0f) < 1e-3f);
 }
 
 /* Room perimeter 3 x 2.5 m sampled every 5 cm, starting `phase` metres along */
@@ -480,9 +481,8 @@ static void test_extract_points_4x4(void) {
     icp_points_t *pts = (icp_points_t *)buf;
     scan_extract_points(&sc, 0.0f, 0.0f, 0.0f, pts);
     assert(pts->num == 1);
-    float a = DEG(5.625);
-    assert(fabsf(pts->items[0].x - 2.0f * cosf(a)) < 1e-3f);
-    assert(fabsf(pts->items[0].y - 2.0f * sinf(a)) < 1e-3f);
+    assert(fabsf(pts->items[0].x - 2.0f) < 1e-3f);
+    assert(fabsf(pts->items[0].y - 2.0f * tanf(DEG(5.625))) < 1e-3f);
     scan_set_columns(8);
 }
 
@@ -510,7 +510,8 @@ static void synth_scan(const float pose[3], const float sensor_yaw[SCAN_NUM_DIRS
             float angle = -(float)(cols / 2) * step + step / 2.0f;
             for (int col = 0; col < SCAN_NUM_COLS; col++, angle += step) {
                 if (col >= cols) { sc->frames[f].dists[d][col] = -1; continue; }
-                float r = room_range(pose[0], pose[1], pose[2] + sensor_yaw[d] + angle);
+                /* The sensor reports depth along its axis, not ray length */
+                float r = room_range(pose[0], pose[1], pose[2] + sensor_yaw[d] + angle) * cosf(angle);
                 int mm = (int)lrintf(r * 1000.0f);
                 sc->frames[f].dists[d][col] =
                     (mm >= SCAN_MIN_VALID_MM && mm <= SCAN_MAX_VALID_MM) ? (int16_t)mm : -1;

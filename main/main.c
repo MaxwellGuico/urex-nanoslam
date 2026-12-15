@@ -9,6 +9,7 @@
 #include "nav_task.h"
 #include "at_detect.h"
 #include "wifi_task.h"
+#include "team_task.h"
 #include "odom.h"
 #include "experiment_task.h"
 
@@ -337,6 +338,9 @@ void app_main(void)
     at_detect_init();
     odom_init();
     wifi_task_init();   /* non-blocking; reconnect continues in background */
+#if CONFIG_TEAMMERGE_ENABLED
+    team_init();        /* after Wi-Fi: ESP-NOW shares its radio */
+#endif
 
     /* Core 0: hardware-facing tasks + WiFi telemetry */
     xTaskCreatePinnedToCore(

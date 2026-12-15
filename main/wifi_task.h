@@ -191,6 +191,7 @@ bool wifi_land_requested(void);
  * a burst such as the NanoSLAM upload gets the whole Wi-Fi link. ToF records
  * queued while paused are discarded rather than sent late. */
 void wifi_set_streaming_paused(bool paused);
+bool wifi_streaming_paused(void);
 
 /* Clear the land-request flag (call after acting on it). */
 void wifi_clear_land_request(void);

@@ -73,6 +73,36 @@ static void wifi_connect(void)
     }
 }
 
+#if CONFIG_TEAMMERGE_ENABLED
+/* ESP-NOW only works while both drones sit on the same channel, and looking
+ * for a lost access point hops over all of them. So: a few quick attempts,
+ * then stay on the last channel and look again every WIFI_RETRY_US. */
+#define WIFI_QUICK_RETRIES 3
+#define WIFI_RETRY_US      5000000
+static uint8_t s_channel = CONFIG_TEAMMERGE_FALLBACK_CHANNEL;
+static int s_retries;
+static esp_timer_handle_t s_retry_timer;
+
+static void wifi_retry(void *arg)
+{
+    (void)arg;
+    wifi_connect();
+}
+
+static void wifi_reconnect(void)
+{
+    if (s_retries < WIFI_QUICK_RETRIES) {
+        s_retries++;
+        wifi_connect();
+        return;
+    }
+    esp_err_t err = esp_wifi_set_channel(s_channel, WIFI_SECOND_CHAN_NONE);
+    if (err != ESP_OK) ESP_LOGW(TAG, "Could not hold channel %u: %s", s_channel, esp_err_to_name(err));
+    esp_timer_stop(s_retry_timer); /* not running: harmless error */
+    if (esp_timer_start_once(s_retry_timer, WIFI_RETRY_US) != ESP_OK) wifi_connect();
+}
+#endif
+
 #if CONFIG_WIFI_STATIC_IP
 static esp_err_t wifi_configure_static_ip(esp_netif_t *netif)
 {
@@ -105,12 +135,20 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
         wifi_connect();
     } else if (base == WIFI_EVENT && event_id == WIFI_EVENT_STA_CONNECTED) {
         ESP_LOGI(TAG, "Associated with access point; waiting for IPv4 readiness");
+#if CONFIG_TEAMMERGE_ENABLED
+        s_channel = ((const wifi_event_sta_connected_t *)data)->channel;
+        s_retries = 0;
+#endif
     } else if (base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *e = data;
         s_wifi_connected = false;
         ESP_LOGW(TAG, "Disconnected: reason=%u (%s) — reconnecting...",
                  (unsigned)e->reason, wifi_disconnect_reason(e->reason));
+#if CONFIG_TEAMMERGE_ENABLED
+        wifi_reconnect();
+#else
         wifi_connect();
+#endif
     } else if (base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
         ESP_LOGI(TAG, "Got IP: " IPSTR, IP2STR(&e->ip_info.ip));
@@ -133,6 +171,10 @@ void wifi_task_init(void)
     s_boot_id=esp_random();
     s_peer_mutex  = xSemaphoreCreateMutex();
     configASSERT(s_peer_mutex != NULL);
+#if CONFIG_TEAMMERGE_ENABLED
+    const esp_timer_create_args_t retry = {.callback = wifi_retry, .name = "wifi_retry"};
+    ESP_ERROR_CHECK(esp_timer_create(&retry, &s_retry_timer));
+#endif
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -494,6 +536,11 @@ void wifi_task(void *arg)
 void wifi_set_streaming_paused(bool paused)
 {
     s_streaming_paused = paused;
+}
+
+bool wifi_streaming_paused(void)
+{
+    return s_streaming_paused;
 }
 
 bool wifi_land_requested(void)

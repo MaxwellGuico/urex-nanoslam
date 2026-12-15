@@ -1,3 +1,7 @@
+if(CONFIG_TEAMMERGE_SELFTEST)
+    set(TEAM_EMBED "team_selftest.bin")
+endif()
+
 idf_component_register(
     SRCS
         "main.c"
@@ -6,6 +10,7 @@ idf_component_register(
         "experiment_plan.c"
         "mavlink_task.c"
         "slam_bridge.c"
+        "team_task.c"
         "tof_task.c"
         "vfh.c"
         "nav_task.c"
@@ -13,6 +18,7 @@ idf_component_register(
         "wifi_task.c"
         "odom.c"
     INCLUDE_DIRS "."
+    EMBED_FILES ${TEAM_EMBED}
     REQUIRES
         mavlink
         vl53l5cx
@@ -30,6 +36,7 @@ idf_component_register(
         esp_event
         lwip
         nanoslam
+        teammerge
 )
 
 # Suppress -Waddress-of-packed-member from MAVLink and VL53L5CX generated headers

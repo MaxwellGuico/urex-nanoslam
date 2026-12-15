@@ -190,8 +190,9 @@ def _node_beams(node: dict, yaw_table, offset_m, columns, beam_range):
                 if r is None:
                     continue
                 a = -(columns // 2) * step + step / 2 + col * step
-                px = fx + (r * math.cos(a) + offset_m) * cd - (r * math.sin(a)) * sd
-                py = fy + (r * math.cos(a) + offset_m) * sd + (r * math.sin(a)) * cd
+                # r is depth along the sensor axis (as in scan.c), not ray length
+                px = fx + (r + offset_m) * cd - (r * math.tan(a)) * sd
+                py = fy + (r + offset_m) * sd + (r * math.tan(a)) * cd
                 for world, out in (((px, py), points), ((ox, oy), origins)):
                     dn, de = world[0] - x, world[1] - y
                     fwd, right = c0 * dn - s0 * de, s0 * dn + c0 * de
@@ -474,7 +475,8 @@ def load_run(packets_path: Path) -> Run:
     return runs['run']
 
 
-def rebuild_run(run_dir: Path, *, resolution: float = .05, preview: bool = True) -> Path:
+def rebuild_run(run_dir: Path, *, resolution: float = make_occupancy_grid.MAP_RES_M,
+                preview: bool = True) -> Path:
     """Regenerate a run's maps and files in place from its packets.bin, with
     the current map rules. packets.bin and receive.log are kept."""
     import shutil
@@ -495,7 +497,8 @@ def main(argv=None) -> int:
     ap.add_argument('--output', type=Path, default=Path('results/slam'), help='Parent directory for runs')
     ap.add_argument('--experiments', type=Path, default=Path('results/experiments'),
                     help='Experiment recordings; an upload is named after its flight\'s recording')
-    ap.add_argument('--resolution', type=float, default=.05, help='Map metres/cell')
+    ap.add_argument('--resolution', type=float, default=make_occupancy_grid.MAP_RES_M,
+                    help='Map metres/cell (default from config/map_config.h)')
     ap.add_argument('--no-preview', action='store_true', help='Skip map.png')
     ap.add_argument('--once', action='store_true', help='Exit after the first run')
     ap.add_argument('--idle', type=float, default=5., help='Seconds after the last packet before '

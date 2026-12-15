@@ -14,6 +14,11 @@ import sys
 
 import numpy as np
 
+try:
+    from map_config import MAP_RES_M  # config/map_config.h
+except ImportError:  # imported as laptop.make_occupancy_grid
+    from laptop.map_config import MAP_RES_M
+
 
 def transform(points, pose):
     c, s = np.cos(pose[2]), np.sin(pose[2])
@@ -50,7 +55,7 @@ def _dilate(mask):
     return out
 
 
-def rasterize(points, origins, scan_ids, poses, resolution=.05, margin=.5,
+def rasterize(points, origins, scan_ids, poses, resolution=MAP_RES_M, margin=.5,
               hit=.85, miss=-.4, max_cells=4_000_000, *,
               clear_points=None, clear_origins=None, clear_scan_ids=None, hits_only=False):
     """Log-odds grid from hit beams (points/origins, body frame per scan).
@@ -184,7 +189,8 @@ def main(argv=None):
     ap.add_argument('result', type=Path, help='slam_result.npz from offline_slam.py')
     ap.add_argument('--output', type=Path, required=True, help='New directory for map.pgm/map.yaml')
     ap.add_argument('--raw', action='store_true', help='Replay uncorrected poses for comparison')
-    ap.add_argument('--resolution', type=float, default=.05, help='Metres/cell (default 0.05)')
+    ap.add_argument('--resolution', type=float, default=MAP_RES_M,
+                    help=f'Metres/cell (default {MAP_RES_M:g}, from config/map_config.h)')
     ap.add_argument('--margin', type=float, default=.5)
     ap.add_argument('--hit-log-odds', type=float, default=.85)
     ap.add_argument('--miss-log-odds', type=float, default=-.4)

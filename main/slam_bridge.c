@@ -28,10 +28,15 @@
 #include "sdkconfig.h"
 
 #include "mavlink_task.h"
+#include "icp_line.h"
 #include "scan.h"
 #include "slam.h"
 #include "slam_graph.h"
 #include "slam_upload.h"
+#if CONFIG_TEAMMERGE_ENABLED
+#include "team_task.h"
+#include "teammerge_config.h"
+#endif
 #include "tof_task.h"
 #include "wifi_task.h"
 
@@ -47,6 +52,11 @@ static const char *TAG = "slam_bridge";
 #define CONFIG_NANOSLAM_ETH_WEIGHTS 0
 #endif
 
+#if CONFIG_TEAMMERGE_ENABLED
+#define TEAM_ON 1
+#else
+#define TEAM_ON 0
+#endif
 #define SLAM_PI              3.14159265358979323846f
 #define SLAM_POSE_MAX_AGE_MS 250U
 #define SLAM_OPT_TASK_STACK  16384 /* ICP + ls_slam; peak reported in the RAM summary */
@@ -319,6 +329,40 @@ static void wait_for_optimiser(void) {
 /* ---------------------------------------------------------------------------
  * Recording
  * --------------------------------------------------------------------------- */
+#if CONFIG_TEAMMERGE_ENABLED
+static int s_team_count; /* keyframes handed to the map merge in this run */
+
+static void hand_to_team(float x, float y, float yaw, uint32_t t_ms, const scan_t *sc) {
+    team_submit_keyframe(x, y, yaw, t_ms, sc);
+    s_team_count++;
+}
+
+/* The pose graph is full, but the map merge has room for more */
+static void record_for_team_only(void) {
+    static scan_t sc;
+    const drone_state_t st = mavlink_get_state();
+    const uint32_t t_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    scan_acquire(&sc);
+    hand_to_team(st.slam_x, st.slam_y, st.heading, t_ms, &sc);
+}
+
+/* Disarmed recording waits until the drone has stood in its start box with a
+ * PX4 position for a while, so that PX4's estimate has settled. */
+static bool team_start_hold(bool armed, bool fresh, uint32_t now_ms) {
+    static uint32_t fresh_since_ms;
+    if (armed || s_team_count > 0) {
+        team_set_start_hold(0);
+        return false;
+    }
+    if (!fresh) fresh_since_ms = 0;
+    else if (fresh_since_ms == 0) fresh_since_ms = now_ms;
+    const uint32_t waited = fresh ? (now_ms - fresh_since_ms) / 1000 : 0;
+    const bool hold = !fresh || waited < CONFIG_TEAMMERGE_START_HOLD_S;
+    team_set_start_hold(hold ? (uint8_t)(CONFIG_TEAMMERGE_START_HOLD_S - waited) : 0);
+    return hold;
+}
+#endif
+
 static void reset_run(void) {
     wait_for_optimiser();
     xSemaphoreTake(s_bridge_mutex, portMAX_DELAY);
@@ -328,6 +372,10 @@ static void reset_run(void) {
     memset(&s_last_report, 0, sizeof(s_last_report));
     set_corr((se2_t){0.0f, 0.0f, 0.0f});
     xSemaphoreGive(s_bridge_mutex);
+#if CONFIG_TEAMMERGE_ENABLED
+    team_new_run();
+    s_team_count = 0;
+#endif
     ram_reset();
     ESP_LOGI(TAG, "New SLAM run %lu", (unsigned long)s_run_id);
 }
@@ -337,6 +385,9 @@ static bool record_pose(void) {
     drone_state_t st = mavlink_get_state();
     /* Jump-free odometry: PX4 estimator resets can shift whole segments */
     float x = st.slam_x, y = st.slam_y, yaw = st.heading;
+#if CONFIG_TEAMMERGE_ENABLED
+    const uint32_t t_ms = (uint32_t)(esp_timer_get_time() / 1000);
+#endif
 
     xSemaphoreTake(s_bridge_mutex, portMAX_DELAY);
     if (s_node_idx >= GRAPH_MAX_POSES) {
@@ -359,6 +410,11 @@ static bool record_pose(void) {
         s_node_idx++;
         ESP_LOGI(TAG, "Pose %d/%d: N=%.2f E=%.2f yaw=%.1fdeg", index + 1, GRAPH_MAX_POSES,
                  p.x, p.y, p.yaw * 180.0f / SLAM_PI);
+#if CONFIG_TEAMMERGE_ENABLED
+        /* Raw odometry, not the SLAM pose: SLAM moves poses already sent and
+         * jumps when it commits. On flights 18-40 raw also merged better. */
+        hand_to_team(x, y, yaw, t_ms, &sc);
+#endif
         maybe_trigger_inflight();
     }
     xSemaphoreGive(s_bridge_mutex);
@@ -532,6 +588,7 @@ void slam_bridge_init(void) {
     s_bridge_mutex = xSemaphoreCreateMutex();
     configASSERT(s_bridge_mutex != NULL);
     configASSERT(slam_graph_init());
+    icp_line_lock_init(); /* ICP is shared with the map merge task */
     for (int k = 0; k < SCAN_NUM_DIRS; k++) {
         s_sensor_yaw[k] = tof_sensor_angle_deg((uint8_t)k) * SLAM_PI / 180.0f;
     }
@@ -590,6 +647,17 @@ void slam_task(void *arg) {
         was_armed = st.armed;
 
         const bool recording = st.armed || (CONFIG_NANOSLAM_RECORD_DISARMED && !finished);
+#if CONFIG_TEAMMERGE_ENABLED
+        if (recording && team_start_hold(st.armed, fresh, now_ms)) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        if (recording && fresh && s_node_idx >= GRAPH_MAX_POSES && s_team_count < TM_MAX_KEYFRAMES &&
+            now_ms - last_record_ms >= (uint32_t)CONFIG_NANOSLAM_RECORD_INTERVAL_MS) {
+            last_record_ms = now_ms;
+            record_for_team_only();
+        }
+#endif
         if (recording && fresh && s_node_idx < GRAPH_MAX_POSES &&
             (last_record_ms == 0 ||
              now_ms - last_record_ms >= (uint32_t)CONFIG_NANOSLAM_RECORD_INTERVAL_MS)) {
@@ -597,7 +665,8 @@ void slam_task(void *arg) {
             record_pose();
             if (s_node_idx >= GRAPH_MAX_POSES) {
                 ESP_LOGW(TAG, "SLAM pose graph full (%d poses)", GRAPH_MAX_POSES);
-                if (!st.armed) {
+                /* With the map merge on, a carried test goes on recording */
+                if (!st.armed && !TEAM_ON) {
                     finish_run(); /* disarmed bench recording */
                     finished = true;
                 }
