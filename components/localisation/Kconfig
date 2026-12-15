@@ -77,4 +77,30 @@ menu "Localisation"
         help
           At ~2.3 scans/s, 1500 records is about 11 minutes.
 
+    config HEAD_ENABLED
+        bool "Wall-direction heading: correct EKF2 heading from wall directions"
+        depends on EXPERIMENT_MISSION_ENABLED && !EXPERIMENT_WITHOUT_TOF
+        default n
+        help
+          Every ToF frame's straight wall segment is compared with the wall
+          directions seen in the mission's first hover (main/head_task.c,
+          components/localisation/wall_heading.h). Heading = PX4 yaw rate
+          integrated + the correction. Build with scripts/prepare_experiment.py
+          --head. Design: docs/superpowers/specs/2026-12-15-wall-heading-design.md.
+
+    config HEAD_SEND
+        bool "Send the heading to PX4 (yaw-only external vision)"
+        depends on HEAD_ENABLED
+        default y
+        help
+          Off = logging-only flight (the filter runs and its state goes to the
+          laptop, PX4 gets nothing). On = VISION_POSITION_ESTIMATE at 25 Hz;
+          PX4 needs EKF2_EV_CTRL = 8 (yaw only).
+
+    config HEAD_YAW_STD_CDEG
+        int "Heading standard deviation sent to EKF2 (hundredths of a degree)"
+        depends on HEAD_ENABLED
+        range 10 1000
+        default 50
+
 endmenu

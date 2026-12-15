@@ -160,4 +160,7 @@ typedef struct {
     uint8_t target_status[64];
 } tof_record_t;
 bool tof_pop_record(tof_record_t *record);
+/* Called in the ToF task for every frame, before it is queued for streaming
+ * (head_task). Must only copy the record and return. NULL to remove. */
+void tof_set_frame_hook(void (*hook)(const tof_record_t *record));
 uint32_t tof_record_drops(void);

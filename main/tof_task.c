@@ -43,6 +43,7 @@ static const float SENSOR_CAL_DEG[TOF_SENSOR_COUNT] = { 0 };
 static tof_scan_t    s_scan;
 static SemaphoreHandle_t s_scan_mutex;
 static QueueHandle_t s_records;
+static void (*volatile s_frame_hook)(const tof_record_t *record);
 static uint32_t s_record_drops, s_sequences[TOF_SENSOR_COUNT];
 static uint64_t s_not_ready[TOF_SENSOR_COUNT];
 
@@ -398,6 +399,8 @@ float tof_get_min_range_in_sector(float angle_min_deg, float angle_max_deg)
     }
     return min_m;
 }
+
+void tof_set_frame_hook(void (*hook)(const tof_record_t *record)) { s_frame_hook = hook; }
 
 bool tof_pop_record(tof_record_t *record)
 { return xQueueReceive(s_records, record, 0) == pdTRUE; }
@@ -790,6 +793,8 @@ void tof_task(void *arg)
                 };
                 memcpy(record.distance_mm, results.distance_mm, TOF_NATIVE_PIXELS*sizeof(int16_t));
                 memcpy(record.target_status, results.target_status, TOF_NATIVE_PIXELS);
+                void (*hook)(const tof_record_t *) = s_frame_hook;
+                if (hook) hook(&record);
                 if (xQueueSend(s_records,&record,0)!=pdTRUE) {
                     xSemaphoreTake(s_scan_mutex,portMAX_DELAY); ++s_record_drops; xSemaphoreGive(s_scan_mutex);
                 }

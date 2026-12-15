@@ -6,6 +6,7 @@
 #include "mavlink_task.h"
 #include "slam_bridge.h"
 #include "loc_task.h"
+#include "head_task.h"
 #include "tof_task.h"
 #include "nav_task.h"
 #include "at_detect.h"
@@ -337,6 +338,9 @@ void app_main(void)
 #if CONFIG_LOC_ENABLED
     loc_task_init();      /* after tof_task_init: reads the sensor angle table */
 #endif
+#if CONFIG_HEAD_ENABLED
+    head_task_init();     /* after tof_task_init: hooks every ToF frame */
+#endif
     nav_task_init();
     at_detect_init();
     odom_init();
@@ -369,6 +373,12 @@ void app_main(void)
     xTaskCreatePinnedToCore(
         loc_task, "loc", LOC_TASK_STACK,
         NULL, LOC_TASK_PRIORITY, NULL, LOC_TASK_CORE
+    );
+#endif
+#if CONFIG_HEAD_ENABLED
+    xTaskCreatePinnedToCore(
+        head_task, "head", HEAD_TASK_STACK,
+        NULL, HEAD_TASK_PRIORITY, NULL, HEAD_TASK_CORE
     );
 #endif
 

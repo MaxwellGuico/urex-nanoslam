@@ -26,6 +26,7 @@ idf_component_register(
         "odom.c"
         "scan_source.c"
         "loc_task.c"
+        "head_task.c"
     INCLUDE_DIRS "."
     REQUIRES
         mavlink

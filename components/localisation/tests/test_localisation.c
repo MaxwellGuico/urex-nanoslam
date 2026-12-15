@@ -15,6 +15,7 @@
 #include "loc_odom.h"
 #include "ev_sender.h"
 #include "wall_heading.h"
+#include "head_logic.h"
 
 static int g_failed, g_run;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); g_failed++; return; } } while (0)
@@ -566,6 +567,63 @@ static void test_wh_no_refs_never_sends(void) {
     CHECK(w.corr_deg == 0.0f);
 }
 
+/* --- head_logic.h: arming, first hover, gyro heading ----------------------- */
+
+#define HL_DWELL 5
+#define HL_LEG 6
+static void hl_wall_frames(head_logic_t *h, double t0, double t1, int16_t dist[64], uint8_t st[64]) {
+    for (double t = t0; t < t1; t += 0.05) {
+        hl_frame(h, t, dist, st, 0.0f);          /* wall in front: 90 deg */
+        hl_frame(h, t + 0.01, dist, st, 90.0f);  /* wall on the right: 0 deg */
+    }
+}
+
+static void test_hl_gyro_integration(void) {
+    head_logic_t h; hl_init(&h);
+    hl_attitude(&h, 1000, 0.0f, 0.2f, true);                     /* arm: psi = EKF heading */
+    CHECK(fabs(h.psi_deg - 0.2 * 180.0 / 3.14159265) < 1e-3);
+    for (int k = 1; k <= 100; k++) hl_attitude(&h, 1000 + 20 * (uint32_t)k, 0.01f, 0.0f, true);
+    CHECK(fabs(h.psi_deg - (0.2 + 0.02) * 180.0 / 3.14159265) < 0.01);
+    double before = h.psi_deg;
+    hl_attitude(&h, 1000 + 2000 + 500, 0.01f, 0.0f, true);       /* 500 ms gap: not integrated */
+    CHECK(fabs(h.psi_deg - before) < 1e-9);
+}
+
+static void test_hl_seed_then_send(void) {
+    float d[8] = { 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500 };
+    int16_t dist[64]; uint8_t st[64]; wh_frame(d, dist, st);
+    head_logic_t h; hl_init(&h);
+    hl_attitude(&h, 1000, 0.0f, 0.0f, true);
+    float yaw;
+    hl_mission(&h, 10.0, HL_DWELL, 0, 0.0f);
+    hl_wall_frames(&h, 10.0, 13.0, dist, st);
+    CHECK(!hl_yaw(&h, 12.9, &yaw));                              /* still in the hover: not sent */
+    hl_mission(&h, 13.0, HL_LEG, 1, 0.0f);
+    CHECK(h.wh.nref == 2);
+    hl_frame(&h, 13.05, dist, st, 0.0f);
+    CHECK(hl_yaw(&h, 13.1, &yaw));
+    CHECK(fabsf(yaw) < 0.01f);
+    CHECK(!hl_yaw(&h, 16.0, &yaw));                              /* > 2 s without a wall */
+}
+
+static void test_hl_rearm_resets(void) {
+    float d[8] = { 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500 };
+    int16_t dist[64]; uint8_t st[64]; wh_frame(d, dist, st);
+    head_logic_t h; hl_init(&h);
+    hl_attitude(&h, 1000, 0.0f, 0.0f, true);
+    hl_mission(&h, 10.0, HL_DWELL, 0, 0.0f);
+    hl_wall_frames(&h, 10.0, 13.0, dist, st);
+    hl_mission(&h, 13.0, HL_LEG, 1, 0.0f);
+    hl_frame(&h, 13.05, dist, st, 0.0f);
+    CHECK(h.stage == HL_RUN);
+    hl_attitude(&h, 20000, 0.0f, 0.0f, false);                  /* disarm */
+    float yaw;
+    CHECK(!hl_yaw(&h, 13.1, &yaw));
+    hl_attitude(&h, 30000, 0.0f, 0.5f, true);                   /* second mission */
+    CHECK(h.stage == HL_ARMED && h.wh.nref == 0 && h.wh.corr_deg == 0.0f);
+    CHECK(!hl_yaw(&h, 31.0, &yaw));
+}
+
 int main(void) {
     load_vectors();
     load_map(LOC_MAP_NDT, "run11_ndt.bin");
@@ -608,6 +666,9 @@ int main(void) {
     RUN(test_wh_tracks_drift);
     RUN(test_wh_stale_stops_send);
     RUN(test_wh_no_refs_never_sends);
+    RUN(test_hl_gyro_integration);
+    RUN(test_hl_seed_then_send);
+    RUN(test_hl_rearm_resets);
     printf("%d/%d passed\n", g_run - g_failed, g_run);
     return g_failed ? 1 : 0;
 }
