@@ -49,6 +49,11 @@ typedef struct {
 
 icp_line_config_t icp_line_default_config(void);
 
+/* The search buffers are static and shared by every caller, so calls from
+ * different tasks (NanoSLAM and teammerge) must take turns. Call this once at
+ * start-up, before those tasks run; icp_point_to_line() then locks itself. */
+void icp_line_lock_init(void);
+
 /* Aligns P onto Q. Writes the transform and returns true only if every
  * quality check passed (info->status == ICP_LINE_ACCEPTED). Not re-entrant
  * (static buffers). Clouds larger than ICP_MAX_POINTS are rejected. */

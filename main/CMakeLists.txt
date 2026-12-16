@@ -10,6 +10,11 @@ if(CONFIG_LOC_ENABLED)
     set(LOC_EMBED "${CMAKE_CURRENT_BINARY_DIR}/loc_map.bin")
 endif()
 
+set(TEAM_EMBED "")
+if(CONFIG_TEAMMERGE_SELFTEST)
+    set(TEAM_EMBED "team_selftest.bin")
+endif()
+
 idf_component_register(
     SRCS
         "main.c"
@@ -18,6 +23,8 @@ idf_component_register(
         "experiment_plan.c"
         "mavlink_task.c"
         "slam_bridge.c"
+        "team_task.c"
+        "team_head.c"
         "tof_task.c"
         "vfh.c"
         "nav_task.c"
@@ -28,6 +35,7 @@ idf_component_register(
         "loc_task.c"
         "head_task.c"
     INCLUDE_DIRS "."
+    EMBED_FILES ${LOC_EMBED} ${TEAM_EMBED}
     REQUIRES
         mavlink
         vl53l5cx
@@ -46,7 +54,7 @@ idf_component_register(
         lwip
         nanoslam
         localisation
-    EMBED_FILES ${LOC_EMBED}
+        teammerge
 )
 
 # Suppress -Waddress-of-packed-member from MAVLink and VL53L5CX generated headers
