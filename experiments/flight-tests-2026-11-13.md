@@ -3,8 +3,9 @@
 Drone 8, onboard NanoSLAM, 8x8 ToF at 15 Hz, 10 ms integration, 2 s pose interval, takeoff from the
 middle of the rectangle's bottom edge (`--start bottom-centre`).
 
-**Result:** two complete 3 x 5 m rectangles (runs 6 and 7) after five fixes. Run 6's map now shows
-the room's interior as free space (15,470 free cells, up from 5,255) with walls unchanged (801 cells).
+**Result:** four complete 3 x 5 m rectangles (runs 6, 7, 9, 11) after six fixes. Run 11 is the
+best map of the day: complete upload, rectangle square to the room, and the interior free
+(14,747 free cells against 4,683 without rule D; walls unchanged at 800 cells).
 
 ## Flights
 
@@ -17,6 +18,10 @@ the room's interior as free space (15,470 free cells, up from 5,255) with walls 
 | 5 | 3 x 5 m | `...-nose-icplocal` | Ctrl+C before takeoff | False start |
 | 6 | 3 x 5 m | `...-nose-icplocal` | **DONE** | SLAM 31/59 consecutive, 16/35 loops. Rectangle square to the room |
 | 7 | 3 x 5 m | `...-healthfix` | **DONE** | No SLAM upload saved (receiver not running or upload lost) |
+| 8 | 3 x 5 m | `...-healthfix` | Ctrl+C before takeoff | False start |
+| 9 | 3 x 5 m | `...-healthfix` | **DONE** | Upload lost 23 of 63 nodes (65-75% packet loss per round): map built from 40 (fix 6) |
+| 10 | 3 x 5 m | `...-upload6` | Pilot takeover at corner 2 | Hovered 17 s at the corner without settling within 10 cm. Upload complete (36/36) |
+| 11 | 3 x 5 m | `...-upload6` | **DONE** | Upload complete (58/58, all in the first round). SLAM 30/57 consecutive, 10/35 loops |
 
 Builds are in `build-experiments/rectangle-8x8_15-slam-big-int10ms-*`. Data: `results/experiments/`
 and `results/slam/8x8_15hz_run{N}_20261113_*`. PX4 logs: QGC `Logs/Nov13/log_16..18` = runs 1-3.
@@ -31,6 +36,7 @@ and `results/slam/8x8_15hz_run{N}_20261113_*`. PX4 logs: QGC `Logs/Nov13/log_16.
 | 3 | Rectangle laid out from the drone's nose at takeoff, not PX4's north | `main/experiment_plan.c`, `main/experiment_task.c` | Mission simulator measures the rectangle in the takeoff frame (heading 0.4 rad) |
 | 4 | Health-check race: ages from timestamps written by other tasks are signed, so a message stamped 1 ms after the loop's clock read counts as fresh. The firmware now logs why it lands (serial only) | `main/experiment_task.c`, `main/tof_task.c` | Simulator scenario 12 (messages 1 ms ahead) aborted before, completes now |
 | 5 | ICP runs in a frame centred on the reference pose, not the world origin | `components/nanoslam/slam.c` | Run 2 replay: 0/47 -> 33/47 consecutive, 0/21 -> 12/21 loops. Room-loop test at 80 m offset |
+| 6 | Upload: 15 ms between packets (was 4 ms), 6 rounds (was 3), telemetry and ToF streaming paused meanwhile; about 6 s after landing | `main/slam_bridge.c`, `main/wifi_task.c`, `NANOSLAM_UPLOAD_REPEATS` | Runs 10 and 11: every node arrived (run 9: 23 of 63 lost). No host test for the Wi-Fi path |
 
 ## What we learned
 
@@ -56,6 +62,9 @@ and `results/slam/8x8_15hz_run{N}_20261113_*`. PX4 logs: QGC `Logs/Nov13/log_16.
 - **The ESP's PX4-reset detector carries offsets across flights.** After each kill, PX4's estimate
   runs away on the ground (up to 19 m), and the offsets add up: by run 2 every SLAM pose sat
   77 m from the origin. Harmless for relative motion, but it broke world-frame ICP (fix 5).
+- **The phone hotspot drops bursts.** At 4 ms per packet, run 9 lost 65-75% of each upload round,
+  and run 7's upload vanished entirely. Spacing packets out and pausing the other streams fixed it
+  for runs 10 and 11, though the link may also simply have been better then.
 - **Unsigned millisecond ages wrap.** The MAVLink task already had a comment about this exact bug;
   the mission health check and ToF freshness check didn't. The failure is random and rare, which
   is why an unchanged retry flew fine.
@@ -69,6 +78,9 @@ and `results/slam/8x8_15hz_run{N}_20261113_*`. PX4 logs: QGC `Logs/Nov13/log_16.
   aborts diagnosable.
 - Run 6's east leg wandered about +-0.3 m near 2 m north (also in PX4's estimate). Check optical
   flow there if it repeats.
+- Run 10 could not settle at corner 2 (north-west) for 17 s. Check the PX4 log if it repeats.
+- Run 9's SLAM moved the north leg 0.3-0.4 m south of PX4's estimate. Measure the room once to
+  know which is right.
 - The obstacle stop (`CONFIG_EXPERIMENT_OBSTACLE_ABORT`) is still off.
 - Map tilt: the remaining -1 to -3 deg (raw map vs placement) is the ToF ring mount or placement,
   not PX4 heading.

@@ -46,6 +46,7 @@ Details follow in the sections below.
 | 8 | Runs on a GAP9 co-processor; the STM32 host requests scan matches and reads poses back over SPI | Runs on the ESP32-S3 flight MCU; graph uploaded after landing, map built on the laptop | Project hardware and design |
 | 9 | ICP on world-frame points (rotation about the world origin) | ICP in a frame centred on the reference pose | PX4's origin drifts with removed position resets; on 2026-11-13 run 2 every pose sat ~77 m from it and point-to-line rejected all 68 matches as unobservable. Replay of that flight: 0/47 -> 33/47 consecutive, 0/21 -> 12/21 loops. Test: `test_end_to_end_room_loop_at(..., 80.0f)` |
 | 10 | Beams with no return are dropped | Columns with nothing within 2.5 m in >= 2 centre rows are uploaded as `SCAN_NO_TARGET` (-2); ICP ignores them | Lets the laptop map mark the room's interior free (free space up to 2.5 m, stopping at known walls) |
+| 11 | Each reading is projected as the beam length (`range * cos`, `range * sin`) | Each reading is the distance along the sensor axis: point at (`range`, `range * tan`) (`SCAN_RADIAL_RANGE 0`; 1 restores ETH's) | Bench test 2026-12-10: on a flat board all 8 columns read the same (edges -7..+1 mm of the centre; beam lengths would be +6 %). The beam-length projection pulled edge points in by up to 6 % (12 cm at 2 m), bending flat walls into arcs. Replays: MCL landing error 6.8 -> 3.5 cm over five 2026-12-08 flights; wall thickness 3.15 -> 2.61 cm over 16 SLAM flights |
 
 ### Edge weighting and odometry (items 2 and 3)
 

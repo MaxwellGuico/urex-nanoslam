@@ -72,13 +72,15 @@ void scan_extract_points(const scan_t *scan, float x, float y, float yaw,
                 if (measurement < SCAN_MIN_VALID_MM || measurement > SCAN_MAX_VALID_MM)
                     continue;
 
-                /* Depth projection: the VL53L5CX reports each zone's distance
-                 * along the sensor axis, not along the zone's own ray, so a
-                 * zone `angle` off-axis lies at (d, d*tan(angle)). Reading it
-                 * as a ray length (d*cos, d*sin) bent flat walls into arcs. */
                 float range = (float)measurement / 1000.0f;
+#if SCAN_RADIAL_RANGE
+                float dist_x = range * cosf(angle) + s_sensor_offset_m;
+                float dist_y = range * sinf(angle);
+#else
+                /* Axial: the reading is the distance along the sensor axis */
                 float dist_x = range + s_sensor_offset_m;
                 float dist_y = range * tanf(angle);
+#endif
 
                 icp_point_t p = {
                     .x = frame_x + dist_x * cosf(dir_yaw) - dist_y * sinf(dir_yaw),
