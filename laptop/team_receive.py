@@ -25,17 +25,20 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = 1
+VERSION = 2
 STATUS, EVENT, MAP = 0x30, 0x31, 0x32
 HDR = struct.Struct('<BBBBI')
-STATUS_S = struct.Struct('<I3H4B17I2H4B3I2H9f3f3f')
+STATUS_S = struct.Struct('<I3H4B17I2H4B3I2H9f3f3f4B5f2I')
 EVENT_S = struct.Struct('<HHBBHI3f3ff')
 FRAME_S = struct.Struct('<3f64h')
 MAP_S = struct.Struct('<IIIHHfff')
-STATUS_SIZE, EVENT_SIZE = 174, 748
+STATUS_SIZE, EVENT_SIZE = 206, 748
 assert HDR.size + STATUS_S.size == STATUS_SIZE and HDR.size + EVENT_S.size + 5 * FRAME_S.size == EVENT_SIZE
 SLOTS = 'ABC'
 TESTS = ('off', 'waiting', 'running', 'PASS', 'FAIL')
+# tm_head_state_t
+HEADS = ('off', 'LIFT AND HOLD STILL', 'finding walls, hold still', 'on', 'no wall', 'too low', 'STOPPED')
+HEAD_ON, HEAD_STOPPED = 3, 6
 # Sensor directions and lens distance of the team build (main/tof_task.c)
 SENSOR_YAW = np.radians([(45 * (1 - k)) % 360 for k in range(8)]).astype(np.float32)
 SENSOR_OFFSET = 0.037
@@ -44,6 +47,7 @@ FIELDS = ('merge_avg_us', 'merge_max_us', 'tried', 'used', 'own_dropped', 'rx_dr
 
 # Pass limits of the checklist
 MAX_MERGE_MS, MIN_RAM, MAX_GAP_MS = 1500, 10000, 250
+MAX_HEAD_DIFF_DEG = 3.0                # wall heading against PX4's, 10 s after it starts
 
 
 def parse(d: bytes):
@@ -59,7 +63,9 @@ def parse(d: bytes):
         s.update(zip(FIELDS, v[8:21]))
         s.update(zip(('ram', 'ram_min', 'psram', 'stack', 'px4_gap', 'tof_gap', 'tof_mask', 'armed', 'hold'), v[21:30]))
         s.update(map_ms=v[31], test_avg_us=v[32], test_max_us=v[33], test_mm=v[34], test_deg=v[35] / 1000,
-                 corr=np.array(v[36:45]).reshape(3, 3), sigma=v[45:48], start=v[48:51])
+                 corr=np.array(v[36:45]).reshape(3, 3), sigma=v[45:48], start=v[48:51],
+                 head=v[51], head_refs=v[52], head_sends=v[53], head_deg=math.degrees(v[55]),
+                 head_px4=math.degrees(v[56]), head_corr=v[57], head_ref=v[58:60], head_matched=v[60], head_seen=v[61])
         return typ, drone_id, slot, run, s
     if typ == EVENT and len(d) == EVENT_SIZE:
         v = EVENT_S.unpack_from(d, HDR.size)
@@ -73,6 +79,11 @@ def parse(d: bytes):
         return typ, drone_id, slot, run, dict(seq=seq, off=off, total=total, n=n, e=e, res=res, origin=(on, oe),
                                               cells=d[HDR.size + MAP_S.size:])
     return None
+
+
+def turn(deg):
+    """Angle in [-180, 180)"""
+    return (deg + 180) % 360 - 180
 
 
 def closest_sensor(dists):
@@ -98,6 +109,7 @@ class Drone:
         self.closest = None               # of its newest own keyframe
         self.worst = dict(px4=0, tof=0, missing_tof=0, ram=1 << 30, merge=0, own_dropped=0, reboots=0, conflict=0)
         self.test = None
+        self.head = dict(on=0, total=0, diff=[], refs=0, ref=(0, 0), stopped=False, since=None)
 
     def add(self, typ, drone_id, run, p, now):
         self.ids.add(drone_id)
@@ -118,6 +130,18 @@ class Drone:
                 w['missing_tof'] |= ~p['tof_mask'] & 0xff
             if TESTS[min(p['test'], 4)] in ('PASS', 'FAIL'):
                 self.test = p
+            h = self.head
+            if p['head']:
+                h['total'] += 1
+                h['stopped'] |= p['head'] == HEAD_STOPPED
+                if p['head'] < HEAD_ON or p['head'] == HEAD_STOPPED:
+                    h['since'] = None
+                elif p['head'] == HEAD_ON:
+                    h['on'] += 1
+                    h['refs'], h['ref'] = p['head_refs'], p['head_ref']
+                    h['since'] = p['uptime'] if h['since'] is None else h['since']
+                    if p['uptime'] - h['since'] >= 10:
+                        h['diff'].append(abs(turn(p['head_deg'] - p['head_px4'])))
         elif typ == EVENT:
             self.events[run].setdefault(p['seq'], p)
             if p['kind'] == 1 and p['drone'] == self.slot:
@@ -154,15 +178,22 @@ def line(d: Drone, drones, now) -> str:
         warn.append(f"LOW RAM {s['ram_min'] // 1000} KB")
     if s['espnow'] < 2:
         warn.append('RADIO OFF')
+    if s['head'] == HEAD_STOPPED:
+        warn.append('WALL HEADING STOPPED: disagrees with PX4')
     for o in drones.values():
         if o is not d and o.last and now - o.seen < 5 and not s['alive'] >> o.slot & 1:
             warn.append(f'does not hear {SLOTS[o.slot]}')
     state = (f"HOLD STILL {s['hold']} s" if s['hold'] else 'armed' if s['armed'] else 'recording')
     test = TESTS[min(s['test'], 4)]
+    head = ''
+    if s['head']:
+        head = ' | wall heading ' + HEADS[min(s['head'], 6)]
+        if s['head'] == HEAD_ON:
+            head += f" ({s['head_refs']} walls, {turn(s['head_deg'] - s['head_px4']):+.1f} deg from PX4)"
     return (f"{name}: {state:16s} self-test {test:7s} keyframes " +
             ' '.join(f'{SLOTS[i]}{n}' for i, n in enumerate(s['kf'])) +
             f" | merge {s['merge_avg_us'] / 1000:.0f} ms, worst {s['merge_max_us'] / 1000:.0f} | matches {s['used']}/{s['tried']}"
-            f" | repeats {s['resent']} | ch {s['channel']} | closest " +
+            f" | repeats {s['resent']} | ch {s['channel']}{head} | closest " +
             ('sensor %d at %.2f m' % d.closest if d.closest else 'none') + (' | ' + '; '.join(warn) if warn else ' | ok'))
 
 
@@ -224,6 +255,31 @@ def picture(path, d, merged):
     plt.close(fig)
 
 
+def report_heading(d, events, check, L):
+    h, s = d.head, d.last
+    if h['total']:
+        check(h['on'] > 0 and not h['stopped'], 'wall heading stopped: it disagreed with PX4 by over 20 deg' if h['stopped'] else
+              f"wall heading was on for {h['on']} of {h['total']} s" + ('' if h['on'] else ': lift the drone and hold it still for 5 s'))
+        if h['on']:
+            check(h['refs'] >= 2, f"wall directions found: {h['refs']} (want 2)")
+            if h['refs'] >= 2:
+                L.append(f"  walls are {abs((h['ref'][0] - h['ref'][1] + 90) % 180 - 90):.1f} deg apart (a square room: 90; "
+                         'far from that, clutter was taken for a wall)')
+        if h['diff']:
+            text = f"PX4 heading within {max(h['diff']):.1f} deg of the wall heading, {np.mean(h['diff']):.1f} on average"
+            if s['head_sends']:
+                ok = max(h['diff']) <= MAX_HEAD_DIFF_DEG
+                check(ok, f'{text} (limit {MAX_HEAD_DIFF_DEG:.0f}): ' +
+                      ('PX4 follows it' if ok else 'PX4 does not follow it, is EKF2_EV_CTRL 8?'))
+            else:
+                L.append(f'  {text} (logging only: this is what sending it would correct)')
+    own = [e for e in events if e and e['kind'] == 1 and e['drone'] == d.slot]
+    if len(own) > 10:
+        a, b = own[0]['pose'], own[-1]['pose']
+        L.append(f'  last keyframe is {math.hypot(b[0] - a[0], b[1] - a[1]):.2f} m and '
+                 f'{turn(math.degrees(b[2] - a[2])):+.1f} deg from the first: its own drift, if it ended in its start box')
+
+
 def report(drones, out: Path) -> str:
     L = []
 
@@ -261,6 +317,7 @@ def report(drones, out: Path) -> str:
         missing = sum(e is None for e in events)
         L.append(f"  merged {len(events) - missing} keyframes in the last run ({missing} not received here), "
                  f"matches {s['used']}/{s['tried']}")
+        report_heading(d, events, check, L)
         if tools and events and not missing:
             m, count, worst = remerge(tools, slot, events)
             base, _, _ = remerge(tools, slot, events, match=False)
@@ -336,7 +393,7 @@ def main():
         except KeyboardInterrupt:
             pass
     if not drones:
-        print('\nNothing received: is the laptop on the hotspot, with the address the drones report to?')
+        print('\nNothing received: is the laptop on the team Wi-Fi, with the address the drones report to?')
         return
     print('\n' + report(drones, out) + f'\n\nSaved in {out}')
 

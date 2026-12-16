@@ -1,11 +1,11 @@
-set(TEAMMERGE_SOURCES teammerge.c tm_map.c tm_link.c)
-set(TEAMMERGE_INCLUDES "include" "../../config")
+set(TEAMMERGE_SOURCES teammerge.c tm_map.c tm_link.c head/tm_head.c)
+set(TEAMMERGE_INCLUDES "include" "head" "../../config")
 
 if(COMMAND idf_component_register)
     idf_component_register(SRCS ${TEAMMERGE_SOURCES}
                            INCLUDE_DIRS ${TEAMMERGE_INCLUDES}
                            PRIV_INCLUDE_DIRS "."
-                           REQUIRES nanoslam)
+                           REQUIRES nanoslam localisation)
 else()
     # Host build for unit tests (also builds the NanoSLAM sources it uses):
     #   cmake -S components/teammerge -B /tmp/teammerge-build
@@ -21,7 +21,10 @@ else()
     target_link_libraries(nanoslam_host PUBLIC m)
 
     add_library(teammerge STATIC ${TEAMMERGE_SOURCES})
-    target_include_directories(teammerge PUBLIC ${TEAMMERGE_INCLUDES} PRIVATE .)
+    # The wall heading filter it reuses (no MAVLink needed)
+    set(LOC ${CMAKE_CURRENT_SOURCE_DIR}/../localisation)
+    target_sources(teammerge PRIVATE ${LOC}/head_logic.c ${LOC}/wall_heading.c)
+    target_include_directories(teammerge PUBLIC ${TEAMMERGE_INCLUDES} ${LOC} PRIVATE .)
     target_compile_options(teammerge PRIVATE -Wall -Wextra)
     target_link_libraries(teammerge PUBLIC nanoslam_host)
 
@@ -35,4 +38,8 @@ else()
     target_link_libraries(link_tests PRIVATE teammerge)
     target_compile_options(link_tests PRIVATE -Wall -Wextra -UNDEBUG)
     add_test(NAME link_tests COMMAND link_tests)
+    add_executable(head_tests tests/test_head.c)
+    target_link_libraries(head_tests PRIVATE teammerge)
+    target_compile_options(head_tests PRIVATE -Wall -Wextra -UNDEBUG)
+    add_test(NAME head_tests COMMAND head_tests)
 endif()

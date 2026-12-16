@@ -25,6 +25,7 @@
 #include "icp_line.h"
 #include "map_config.h"
 #include "mavlink_task.h"
+#include "team_head.h"
 #include "team_wire.h"
 #include "teammerge.h"
 #include "tm_link.h"
@@ -374,6 +375,16 @@ static void send_status(void) {
     p.selftest_err_mm = (uint16_t)(s_test_err_mm > UINT16_MAX ? UINT16_MAX : s_test_err_mm);
     p.selftest_err_mdeg = (uint16_t)(s_test_err_mdeg > UINT16_MAX ? UINT16_MAX : s_test_err_mdeg);
     memcpy(p.start, START, sizeof(p.start));
+    const team_head_state_t head = team_head_get();
+    p.head_state = head.state;
+    p.head_refs = head.refs;
+    p.head_sends = head.sends;
+    p.head_heading = head.heading;
+    p.head_px4 = head.px4_heading;
+    p.head_corr_deg = head.corr_deg;
+    memcpy(p.head_ref_deg, head.ref_deg, sizeof(p.head_ref_deg));
+    p.head_matched = head.matched;
+    p.head_seen = head.seen;
     if (laptop_ready()) send(s_sock, &p, sizeof(p), MSG_DONTWAIT);
 
     static uint32_t n;
@@ -532,6 +543,7 @@ static void team_task(void *arg) {
 }
 
 void team_init(void) {
+    team_head_init(); /* independent of the merge */
     icp_line_lock_init();
     s_t = heap_caps_calloc(1, sizeof(*s_t), PSRAM);
     uint8_t *rx = heap_caps_malloc(RX_QUEUE * sizeof(rx_item_t), PSRAM);

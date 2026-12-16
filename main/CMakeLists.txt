@@ -24,6 +24,7 @@ idf_component_register(
         "mavlink_task.c"
         "slam_bridge.c"
         "team_task.c"
+        "team_head.c"
         "tof_task.c"
         "vfh.c"
         "nav_task.c"

@@ -9,7 +9,7 @@
 #include "scan.h"
 #include "tm_link.h"
 
-#define TEAM_WIRE_VERSION 1
+#define TEAM_WIRE_VERSION 2
 #define TEAM_PKT_STATUS   0x30   /* once a second */
 #define TEAM_PKT_EVENT    0x31   /* each keyframe, in the order it was merged */
 #define TEAM_PKT_MAP      0x32   /* merged map, in pieces */
@@ -41,6 +41,11 @@ typedef struct __attribute__((packed)) {
     float corr[TM_MAX_DRONES][3];          /* newest correction per teammate */
     float sigma_m[TM_MAX_DRONES];
     float start[3];                        /* configured start box: N, E (m), heading (rad) */
+    /* Wall heading (team_head.h); all 0 when it is not built in */
+    uint8_t head_state, head_refs, head_sends, reserved2;
+    float head_heading, head_px4;          /* rad; head_heading is valid in state ON */
+    float head_corr_deg, head_ref_deg[2];
+    uint32_t head_matched, head_seen;
 } team_status_t;
 
 typedef struct __attribute__((packed)) {
@@ -63,5 +68,5 @@ typedef struct __attribute__((packed)) {
     int8_t cells[TEAM_MAP_PIECE];          /* only the bytes in use are sent */
 } team_map_t;
 
-_Static_assert(sizeof(team_status_t) == 174, "status layout");
+_Static_assert(sizeof(team_status_t) == 206, "status layout");
 _Static_assert(sizeof(team_event_t) == 748, "event layout");

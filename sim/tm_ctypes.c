@@ -5,6 +5,7 @@
 
 #include "map_config.h"
 #include "teammerge.h"
+#include "tm_head.h"
 #include "tm_internal.h"
 
 #ifdef ICP_LINE_COUNT_OPS
@@ -109,4 +110,31 @@ int tmx_map(void *tm, int8_t *out, int max_cells, float info[5]) {
     info[3] = MAP_ORIGIN_N_M; info[4] = MAP_ORIGIN_E_M;
     if (out && n * e <= max_cells) memcpy(out, m, (size_t)n * (size_t)e);
     return n * e;
+}
+
+/* ---- wall heading (sim/replay_heading.py) ---- */
+
+static tm_head_t s_head;
+
+void tmx_head_init(void) { tm_head_init(&s_head); }
+
+int tmx_head_update(double t, uint32_t att_ms, float yawspeed, float heading, float height, float speed, int armed) {
+    const tm_head_input_t in = {.att_ms = att_ms, .yawspeed = yawspeed, .heading = heading, .height_m = height,
+                                .speed_mps = speed, .armed = armed != 0, .fresh = true};
+    tm_head_update(&s_head, t, &in);
+    return (int)s_head.state;
+}
+
+void tmx_head_frame(double t, const int16_t *dist, const uint8_t *status, float sensor_yaw_deg) {
+    tm_head_frame(&s_head, t, dist, status, sensor_yaw_deg);
+}
+
+/* 1 and the heading (rad) if it would be sent now */
+int tmx_head_yaw(double t, float *yaw) { return tm_head_yaw(&s_head, t, yaw); }
+
+int tmx_head_state(void) { return (int)s_head.state; }
+
+int tmx_head_refs(float ref_deg[4]) {
+    memcpy(ref_deg, s_head.hl.wh.ref_deg, 4 * sizeof(float));
+    return s_head.hl.wh.nref;
 }

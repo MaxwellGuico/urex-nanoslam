@@ -11,6 +11,7 @@ and so on, so the drones' builds never mix.
 
 The firmware is the props-off "manual" build: it records and merges, but the
 navigation and mission tasks do not exist in it, so it never sends setpoints.
+With --head it also sends PX4 a heading (not a position).
 A pilot can fly the drone by RC with it.
 """
 import argparse
@@ -40,6 +41,9 @@ def main():
                     help='measured start box (defaults: ' +
                          ', '.join(f'{s} {b[0]} {b[1]} {b[2]}' for s, b in BOXES.items()) + ')')
     ap.add_argument('--no-selftest', action='store_true', help='skip the start-up self-test')
+    ap.add_argument('--head', action='store_true',
+                    help='correct the heading from wall directions and send it to PX4 (needs EKF2_EV_CTRL = 8)')
+    ap.add_argument('--head-log-only', action='store_true', help='the same, but PX4 gets nothing')
     ap.add_argument('--build', action='store_true')
     ap.add_argument('--flash', metavar='PORT', help='build, flash and open the monitor')
     args = ap.parse_args()
@@ -49,6 +53,9 @@ def main():
     start = args.start or BOXES[args.slot]
     if not (-10 <= start[0] <= 100 and -10 <= start[1] <= 100 and -360 <= start[2] <= 360):
         ap.error('--start: metres, metres, degrees')
+
+    if args.head and args.head_log_only:
+        ap.error('use only one of --head, --head-log-only')
 
     secrets_file = ROOT / 'config' / 'sdkconfig.secrets'
     if not secrets_file.is_file():
@@ -79,7 +86,11 @@ def main():
         'TEAMMERGE_START_E_CM': str(round(start[1] * 100)),
         'TEAMMERGE_START_HEADING_DEG': str(round(start[2])),
         'TEAMMERGE_SELFTEST': 'n' if args.no_selftest else 'y',
+        'HEAD_ENABLED': 'n', 'LOC_ENABLED': 'n',
+        'TEAMMERGE_HEADING': 'y' if args.head or args.head_log_only else 'n',
     }
+    if args.head or args.head_log_only:
+        settings['TEAMMERGE_HEADING_SEND'] = 'y' if args.head else 'n'
     keys = {f'CONFIG_{k}' for k in settings}
     kept = [line for line in base.splitlines()
             if not any(line.startswith(k + '=') or line == f'# {k} is not set' for k in keys)]
@@ -87,13 +98,14 @@ def main():
     # Credentials last, so they replace the empty values in the tracked sdkconfig
     kept = [line for line in kept if not any(line.startswith(k + '=') for k in secrets)]
     kept += [f'{k}={v}' for k, v in secrets.items()]
-    folder = ROOT / 'build-experiments' / f'team-{args.slot}'
+    folder = ROOT / 'build-experiments' / (f'team-{args.slot}' + ('-head' if args.head else '-headlog' if args.head_log_only else ''))
     folder.mkdir(parents=True, exist_ok=True)
     config = folder / 'sdkconfig'
     config.write_text('\n'.join(kept) + '\n')
     os.chmod(config, 0o600)  # holds the Wi-Fi password
     print(f'Slot {args.slot}: drone {args.drone_id}, IP {ip}, reports to laptop {host}, '
-          f'start box N {start[0]:.2f} m, E {start[1]:.2f} m, heading {start[2]:.0f} deg')
+          f'start box N {start[0]:.2f} m, E {start[1]:.2f} m, heading {start[2]:.0f} deg, wall heading ' +
+          ('SENT TO PX4' if args.head else 'logged only' if args.head_log_only else 'off'))
     if not (args.build or args.flash):
         return 0
 

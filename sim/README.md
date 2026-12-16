@@ -56,3 +56,15 @@ python sim/make_selftest.py ../drone8_flight_dataset_20261211
 
 Run `make_selftest.py` after any change to the merge, the ICP or the scan
 projection, and then rebuild the firmware.
+
+Wall heading of the team build (`--head`), replayed on the flights that have
+Vicon (needs `pip install pyulog`):
+
+```
+python sim/replay_heading.py ../drone8_flight_dataset_20261211
+```
+
+Open loop, 2026-12-16: 2.2 -> 2.4 deg rms on flight 39 and 3.5 -> 4.0 on
+flight 40, so no gain is shown on these two. Flight 40 started next to clutter.
+On flight 39 the result depends on which seconds of the hover the wall
+directions are taken from: moving them by 0.5 s gives 1.5 to 3.2 deg.

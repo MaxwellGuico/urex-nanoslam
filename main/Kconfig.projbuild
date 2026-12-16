@@ -432,6 +432,23 @@ menu "Drone Configuration"
         help
           laptop/team_receive.py listens there.
 
+    config TEAMMERGE_HEADING
+        bool "Correct the heading from wall directions (RC or carried)"
+        depends on TEAMMERGE_ENABLED && !HEAD_ENABLED && !LOC_ENABLED
+        default n
+        help
+          The wall-direction heading of HEAD_ENABLED for builds without a
+          mission: it starts once the drone is lifted above 0.4 m and held
+          still for 5 s (main/team_head.c). Never sends setpoints.
+
+    config TEAMMERGE_HEADING_SEND
+        bool "Send the heading to PX4 (yaw-only external vision)"
+        depends on TEAMMERGE_HEADING
+        default y
+        help
+          Off = logging only. On = VISION_POSITION_ESTIMATE at 25 Hz; PX4 needs
+          EKF2_EV_CTRL = 8 (yaw only).
+
     config TEAMMERGE_SELFTEST
         bool "Merge recorded flights at start-up and compare with the laptop"
         depends on TEAMMERGE_ENABLED
