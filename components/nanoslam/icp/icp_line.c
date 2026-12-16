@@ -9,6 +9,7 @@
  */
 
 #include "icp_line.h"
+#include "nanoslam_port.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -29,6 +30,15 @@
 #define SETTLED_STEP_M     0.005f
 #define SETTLED_STEP_RAD   0.005f
 #define UNOBSERVABLE_RATIO 1e-6f   /* (sigma_min / sigma_max)^2 < (1e-3)^2 */
+
+/* Host profiling only (build with -DICP_LINE_COUNT_OPS): point-pair distance
+ * checks, which predict ESP32-S3 time (sim/README.md) */
+#ifdef ICP_LINE_COUNT_OPS
+long long icp_line_distance_checks;
+#define ICP_COUNT(n) (icp_line_distance_checks += (long long)(n))
+#else
+#define ICP_COUNT(n) ((void)0)
+#endif
 
 static icp_point_t s_src[ICP_MAX_POINTS], s_dst[ICP_MAX_POINTS], s_moved[ICP_MAX_POINTS];
 static icp_point_t s_normal[ICP_MAX_POINTS];
@@ -126,6 +136,7 @@ static bool degenerate(const icp_point_t *p, int n) {
 /* Line normal at every target point from its <= 5 nearest neighbours (itself
  * included) within 0.45 m; isolated returns and corners get no normal. */
 static void compute_normals(const icp_point_t *q, int n) {
+    ICP_COUNT((long long)n * n);
     for (int i = 0; i < n; i++) {
         int nn[NORMAL_K];
         float nd[NORMAL_K];
@@ -153,6 +164,7 @@ static void compute_normals(const icp_point_t *q, int n) {
 
 static void nearest(const icp_point_t *from, int nf, const icp_point_t *to, int nt,
                     int16_t *idx, float *dist) {
+    ICP_COUNT((long long)nf * nt);
     for (int i = 0; i < nf; i++) {
         float best = INFINITY;
         int16_t bi = -1;
@@ -249,10 +261,10 @@ static bool reject(icp_line_info_t *info, icp_line_status_t status) {
     return false;
 }
 
-bool icp_point_to_line(const icp_points_t *Q, const icp_points_t *P,
-                       const icp_line_config_t *config,
-                       icp_point_t *translation, float *rotation,
-                       icp_line_info_t *info) {
+static bool match_unlocked(const icp_points_t *Q, const icp_points_t *P,
+                           const icp_line_config_t *config,
+                           icp_point_t *translation, float *rotation,
+                           icp_line_info_t *info) {
     icp_line_config_t cfg = config ? *config : icp_line_default_config();
     icp_line_info_t local;
     if (info == NULL) info = &local;
@@ -373,4 +385,20 @@ bool icp_point_to_line(const icp_points_t *Q, const icp_points_t *P,
     if (!(info->rmse_m <= cfg.max_rmse_m)) return reject(info, ICP_LINE_HIGH_RMSE);
     info->status = ICP_LINE_ACCEPTED;
     return true;
+}
+
+static ns_mutex_t s_lock;
+
+void icp_line_lock_init(void) {
+    if (!s_lock) s_lock = ns_mutex_create();
+}
+
+bool icp_point_to_line(const icp_points_t *Q, const icp_points_t *P,
+                       const icp_line_config_t *config,
+                       icp_point_t *translation, float *rotation,
+                       icp_line_info_t *info) {
+    ns_mutex_lock(s_lock);
+    const bool ok = match_unlocked(Q, P, config, translation, rotation, info);
+    ns_mutex_unlock(s_lock);
+    return ok;
 }

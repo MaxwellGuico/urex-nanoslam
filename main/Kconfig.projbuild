@@ -363,4 +363,81 @@ menu "Drone Configuration"
         help
           Measured 2026-11-07: 39 mm front/back/left/right, 33.5 mm diagonals.
 
+    config TEAMMERGE_ENABLED
+        bool "Merge maps with the other drones onboard (ESP-NOW)"
+        depends on NANOSLAM_ENABLED
+        default n
+        help
+          Broadcasts this drone's keyframes to its teammates, receives theirs
+          and builds one merged map (main/team_task.c). Needs PSRAM. Never
+          sends setpoints. Use scripts/prepare_team.py to build each drone.
+
+    config TEAMMERGE_SLOT
+        int "This drone's slot in the team (0 = A, 1 = B, 2 = C)"
+        depends on TEAMMERGE_ENABLED
+        range 0 2
+        default 0
+        help
+          Every drone in the team needs a different slot.
+
+    config TEAMMERGE_GROUP
+        int "Team number (same on all our drones)"
+        depends on TEAMMERGE_ENABLED
+        range 0 255
+        default 77
+        help
+          Packets from drones with another number are ignored.
+
+    config TEAMMERGE_START_N_CM
+        int "Start box, north (cm)"
+        depends on TEAMMERGE_ENABLED
+        range -1000 10000
+        default 100
+
+    config TEAMMERGE_START_E_CM
+        int "Start box, east (cm)"
+        depends on TEAMMERGE_ENABLED
+        range -1000 10000
+        default 100
+
+    config TEAMMERGE_START_HEADING_DEG
+        int "Start box, nose direction (deg clockwise from north)"
+        depends on TEAMMERGE_ENABLED
+        range -360 360
+        default 0
+
+    config TEAMMERGE_START_HOLD_S
+        int "Disarmed recording starts this long after PX4 has a position (s)"
+        depends on TEAMMERGE_ENABLED
+        range 0 120
+        default 25
+        help
+          For bench and carried tests (NANOSLAM_RECORD_DISARMED): the drone
+          must stand still in its start box until recording starts.
+
+    config TEAMMERGE_FALLBACK_CHANNEL
+        int "Wi-Fi channel when no access point has been seen yet"
+        depends on TEAMMERGE_ENABLED
+        range 1 11
+        default 6
+        help
+          ESP-NOW uses the access point's channel. When the access point is
+          lost the drone stays on its last channel.
+
+    config TEAMMERGE_REPORT_PORT
+        int "Laptop UDP port for merge reports"
+        depends on TEAMMERGE_ENABLED
+        range 1 65535
+        default 5009
+        help
+          laptop/team_receive.py listens there.
+
+    config TEAMMERGE_SELFTEST
+        bool "Merge recorded flights at start-up and compare with the laptop"
+        depends on TEAMMERGE_ENABLED
+        default y
+        help
+          Runs once, 10 s after power-on, with the sensors and PX4 link
+          active: times the merge on the chip and checks its result.
+
 endmenu
