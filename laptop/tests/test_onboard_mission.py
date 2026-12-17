@@ -12,7 +12,7 @@ ROOT=Path(__file__).resolve().parents[2]
 def test_onboard_mission_state_machine(tmp_path, without_tof, obstacle_abort, yaw_to_travel):
     includes={
     'esp_timer.h':'#include <stdint.h>\nint64_t esp_timer_get_time(void);\n',
-    'esp_log.h':'#define ESP_LOGI(...) ((void)0)\n#define ESP_LOGW(...) ((void)0)\n',
+    'esp_log.h':'#define ESP_LOGI(...) ((void)0)\n#define ESP_LOGW(...) ((void)0)\n#define ESP_LOGE(...) ((void)0)\n',
     'tof_task.h':'#include <stdbool.h>\n#define TOF_NAV_MAX_FRAME_AGE_MS 250\nbool tof_all_sensors_fresh(unsigned);\nfloat tof_get_min_range_in_sector(float,float);\n',
     'wifi_task.h':'#include <stdbool.h>\nbool wifi_land_requested(void);\nvoid wifi_clear_land_request(void);\nvoid wifi_clear_start_request(void);\n',
     # no localisation in the simulator: the mission keeps its takeoff home
@@ -118,6 +118,18 @@ void mavlink_set_hold(void) {}
 void mavlink_set_offboard_mode(void) {++mode_count;if(scenario!=5) d.custom_main_mode=6;}
 void mavlink_arm(bool armed) {++arm_count;d.armed=armed;}
 void mavlink_force_disarm(void) {++force_count;d.armed=false;}
+/* PX4 parameter re-read: 15 = EKF2_EV_CTRL 0 for a loc test, 16 = as expected,
+ * 17 = PX4 never answers. Answers arrive 30 ms after a request. */
+static int param_requests; static int64_t param_asked_us;
+void mavlink_request_px4_params(void) {++param_requests; param_asked_us=now_us;}
+px4_params_t mavlink_get_px4_params(void) {
+ px4_params_t p={0};
+ if(scenario==17 || !param_requests || now_us-param_asked_us<30000) return p;
+ uint32_t t=(uint32_t)(now_us/1000);
+ float v[3]={scenario==15?0.f:9.f,.32f,.9f};
+ for(int i=0;i<PX4P_COUNT;++i){p.value[i]=v[i];p.rx_ms[i]=t;p.have[i]=true;}
+ return p;
+}
 void mavlink_send_land_command(void) {
  ++land_count;d.custom_main_mode=4;
  if(scenario==10 || scenario==13) d.custom_sub_mode=6; else d.armed=false;
@@ -152,6 +164,8 @@ int main(int argc,char **argv) {
  experiment_init();
  request=(experiment_request_t){.id=22,.mode=(scenario==1||scenario==10||scenario==13)?1:(scenario==11?3:(scenario==14?6:2)),
                                  .width=scenario==14?-2:2,.length=3,.altitude=.5,.speed=.3};
+ if(scenario>=15) { request.mode=1; request.check_params=true;
+                    request.expect=(px4_params_expect_t){.ev_ctrl=9,.eva_noise=.32f,.flow_scale=NAN}; }
  assert(experiment_submit(&request));
  if(!setjmp(finished)) experiment_task(NULL);
  experiment_status_t status=experiment_status();
@@ -186,7 +200,14 @@ int main(int argc,char **argv) {
    assert(fabsf(max_x-13)<.001f && fabsf(min_y+5)<.001f);
  } else if(scenario==13) {
    assert(status.phase==EXP_DONE && force_count>=1 && !d.armed && fabsf(d.z-2.0f)<1e-3f);
+ } else if(scenario==15 || scenario==17) {
+   /* wrong parameters, or PX4 silent: refused before streaming, never armed */
+   assert(status.phase==EXP_REJECTED && arm_count==0 && mode_count==0 && param_requests>=1);
+   if(scenario==17) assert(param_requests>=6);   /* re-asked every 0.5 s for 3 s */
+ } else if(scenario==16) {
+   assert(status.phase==EXP_DONE && land_count>0 && arm_count>0 && param_requests==1);
  }
+ if(scenario<15) assert(param_requests==0);   /* old 23/24-byte commands: no check */
  if(scenario!=13) assert(force_count==0);
  if(status.phase==EXP_DONE) assert(fabsf(remainderf(d.heading-.4f,6.2831853f))<1e-4f); /* lands facing the takeoff nose */
  if(CONFIG_EXPERIMENT_YAW_TO_TRAVEL && (scenario==0 || scenario==11)) assert(turned_legs>0);
@@ -201,8 +222,8 @@ int main(int argc,char **argv) {
         f'-DCONFIG_EXPERIMENT_OBSTACLE_ABORT={int(obstacle_abort)}',
         f'-DCONFIG_EXPERIMENT_YAW_TO_TRAVEL={int(yaw_to_travel)}','-DCONFIG_EXPERIMENT_YAW_RATE_DPS=30',
         '-I',str(tmp_path),'-I',str(ROOT/'main'),str(mission),str(simulator),
-        str(ROOT/'main/experiment_plan.c'),'-lm','-o',str(binary)],check=True)
-    for scenario in range(15):
+        str(ROOT/'main/experiment_plan.c'),str(ROOT/'main/px4_params.c'),'-lm','-o',str(binary)],check=True)
+    for scenario in range(18):
         subprocess.run([str(binary),str(scenario)],check=True)
 
 
@@ -364,3 +385,42 @@ def test_map_to_start_round_trip(tmp_path):
     cfg.write_text('CONFIG_DRONE_ID=8\n')
     with pytest.raises(ValueError):
         read_loc_start(cfg)
+
+
+def test_px4_params_decode_and_check(tmp_path):
+    """main/px4_params.c: PX4's bytewise INT32 PARAM_VALUE, freshness, mismatch text."""
+    harness = tmp_path / 'p.c'
+    harness.write_text(r'''
+#include "px4_params.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+static float int_bits(int32_t v){float f;memcpy(&f,&v,4);return f;}
+int main(void){
+ px4_params_t p={0}; char why[96]; char id[16];
+ memset(id,0,16); strcpy(id,"EKF2_EV_CTRL");
+ assert(px4_params_update(&p,id,int_bits(9),6,100)==0 && p.value[0]==9.f);
+ memset(id,0,16); strcpy(id,"EKF2_EVA_NOISE");
+ assert(px4_params_update(&p,id,.32f,9,100)==1);
+ memcpy(id,"SENS_FLOW_SCALE_",16);                      /* 16 chars, no NUL: not ours */
+ assert(px4_params_update(&p,id,1.f,9,100)==-1);
+ memset(id,0,16); strcpy(id,"SENS_FLOW_SCALE");
+ assert(!px4_params_fresh_since(&p,50));
+ assert(px4_params_check(&p,(px4_params_expect_t){9,.32f,NAN},why,sizeof why)==1 && strstr(why,"SENS_FLOW_SCALE"));
+ assert(px4_params_update(&p,id,.9f,9,120)==2);
+ assert(px4_params_fresh_since(&p,100) && !px4_params_fresh_since(&p,101));
+ assert(px4_params_fresh_since(&p,0xfffffff0u));          /* across the 49-day wrap */
+ assert(px4_params_check(&p,(px4_params_expect_t){9,.32f,.9f},why,sizeof why)==0);
+ assert(px4_params_check(&p,(px4_params_expect_t){9,.32f,NAN},why,sizeof why)==0);
+ assert(px4_params_check(&p,(px4_params_expect_t){0,NAN,NAN},why,sizeof why)==1);
+ assert(!strcmp(why,"EKF2_EV_CTRL is 9, expected 0"));
+ assert(px4_params_check(&p,(px4_params_expect_t){9,.05f,NAN},why,sizeof why)==1 && strstr(why,"EKF2_EVA_NOISE"));
+ assert(px4_params_check(&p,(px4_params_expect_t){9,.32f,.88f},why,sizeof why)==1 && strstr(why,"SENS_FLOW_SCALE"));
+ puts("ok"); return 0;
+}
+''')
+    exe = tmp_path / 'p'
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'main'), str(harness),
+                    str(ROOT / 'main/px4_params.c'), '-lm', '-o', str(exe)], check=True)
+    assert subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.strip() == 'ok'

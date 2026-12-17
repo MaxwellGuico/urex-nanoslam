@@ -24,6 +24,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'common'))
 from protocol import TelemetryPacket, parse_telemetry, CommandPacket, build_command, CMD_LAND
 from experiment_protocol import (decode_native, build_experiment, mission_waypoints, PHASES, HEAD_FIELDS, parse_head,
+    check_px4_params, expected_flow_scale, EV_PROFILES,
                                  map_to_start, read_loc_start)
 from run_naming import next_run_name, profile_label
 
@@ -34,6 +35,9 @@ TOF_FIELDS=['host_receive_ns','host_monotonic_ns','source_ip','drone_id','boot_i
     'read_start_us','read_end_us','previous_not_ready_us','send_us','clock_offset_us',
     'sync_locked','sync_rtt_us','sync_age_us','sync_samples','transfer_bytes']+[
     f'distance_mm_{i:02}' for i in range(64)]+[f'status_{i:02}' for i in range(64)]
+
+class ParamCheckError(RuntimeError):
+    """PX4 parameters are wrong for this test: the mission was not sent."""
 
 def healthy(packet):
     return (packet.sync_locked==1 and packet.sync_rtt_us is not None and packet.sync_rtt_us<=5000
@@ -161,6 +165,16 @@ def main(argv=None):
     ap.add_argument('--laps',type=int,help='square-laps: laps of the square (1-10; default 4)')
     ap.add_argument('--no-loc-receive',action='store_true',
                     help='square-laps / goto: do not start laptop/localisation/loc_receive.py (start it yourself)')
+    ap.add_argument('--ev',choices=['auto','loc','head','off'],default='auto',
+                    help='What PX4 must fuse for this test, checked before the mission is sent: loc = map '
+                         'localisation (EKF2_EV_CTRL 9, EVA_NOISE 0.32), head = wall heading (8, 0.05), off = '
+                         'optical flow only (0). auto (default): what the flashed build sends (a loc build '
+                         'flown flow-only, e.g. block 1, needs --ev off)')
+    ap.add_argument('--flow-scale',type=float,
+                    help='Expected SENS_FLOW_SCALE (default: config/px4_expected.json for --drone-id; '
+                         'unchecked if the drone is not listed)')
+    ap.add_argument('--skip-param-check',action='store_true',
+                    help='Send the mission without checking PX4 parameters (firmware older than 18 Dec 2026)')
     ap.add_argument('--loc-wait',type=float,default=60.,
                     help='square-laps: seconds to wait after the mission for the localisation log')
     args=ap.parse_args(argv)
@@ -213,6 +227,12 @@ def main(argv=None):
                 args.width,args.length,args.altitude,args.speed,
                 laps=args.laps if args.mode=='square-laps' else None)
     except ValueError as exc: ap.error(str(exc))
+    flow_scale=args.flow_scale if args.flow_scale is not None else expected_flow_scale(args.drone_id)
+    param_plan=('skipped (--skip-param-check)' if args.skip_param_check else
+                f'--ev {args.ev}'+(f' ({EV_PROFILES[args.ev]["what"]})' if args.ev!='auto' else
+                                   ' (from what the flashed build sends EKF2)')
+                +f', SENS_FLOW_SCALE {flow_scale:.2f}' if flow_scale is not None else
+                f'--ev {args.ev}, SENS_FLOW_SCALE not checked (drone {args.drone_id} not in config/px4_expected.json)')
     if args.mode!='manual' and not args.execute:
         path=(f'target {args.length:+.2f} m forward, {args.width:+.2f} m right of the start box; '
               if args.mode=='goto' else
@@ -238,6 +258,8 @@ def main(argv=None):
         print(f'Preview: {args.mode}; {path}'
               f'altitude={args.altitude} m above takeoff; setpoint speed={args.speed} m/s; '
               f'{sequence}\nToF: {args.profile}{sensors}\n'
+              f'PX4 parameter check before sending: '
+              f'{param_plan}\n'
               'Add --execute when ready to run this mission.')
         return 0
     if args.mode=='manual' and args.execute: ap.error('manual mode only records; omit --execute')
@@ -253,11 +275,12 @@ def main(argv=None):
         tof_ranging_mode='disabled' if args.profile=='off' else 'autonomous',
         tof_integration_ms='reported per packet in telemetry.csv (tof_integration_ms)',
         tof_timestamp='Estimated data-ready time if bracketed, otherwise read end; optical exposure time is not known')
-    (directory/'run.json').write_text(json.dumps(metadata,indent=2)+'\n')
+    (directory/'run.json').write_text(json.dumps(metadata,indent=2,default=str)+'\n')   # Path values (--sdkconfig) as text
     stats={'telemetry_packets':0,'tof_packets':0,'malformed_packets':0,'unsynced_tof':0,
            'sensors':{},'outcome':'recording','mission_sent':False}
     source=args.source; other_ids=set(); boot=None; began=time.monotonic(); accepted=False; terminal=False
     send_time=None; last_send=0; last_phase=None; last_print=0
+    checked_expect=None; param_wait_said=False
     print(f'Recording to {directory}. Manual mode sends no commands.' if args.mode=='manual' else f'Recording to {directory}; waiting for synchronized PX4 telemetry before starting.')
     loc_rx=start_loc_receiver(args)
     try:
@@ -298,7 +321,9 @@ def main(argv=None):
                         stats['outcome']='completed'; break
                     if args.mode!='manual':
                         if send_time is None and now-began>args.preflight_timeout:
-                            raise RuntimeError('Preflight timeout: require correct drone ID, sync lock, fresh PX4 data, disarmed flight image')
+                            raise RuntimeError('Preflight timeout: require correct drone ID, sync lock, fresh PX4 data, disarmed flight image'
+                                               +(', and PX4 parameters read by the drone (is PX4 answering? reboot both)'
+                                                 if param_wait_said else ''))
                         if send_time is not None and now-send_time>args.timeout:
                             raise RuntimeError('Mission timeout; requesting land')
                     for key,_ in selector.select(.05):
@@ -355,8 +380,27 @@ def main(argv=None):
                                     label=PHASES[phase] if phase is not None and phase<len(PHASES) else str(phase)
                                     event('phase',mission_id=packet.mission_id,phase=label,corner=packet.corner)
                                     print(f'phase={label} corner={packet.corner} sync={packet.sync_locked} rtt={packet.sync_rtt_us} us')
+                                if args.mode!='manual' and send_time is None and not args.skip_param_check \
+                                        and healthy(packet) and packet.px4_armed==0 and packet.passive==0:
+                                    verdict=check_px4_params(packet,args.ev,flow_scale)
+                                    stats['param_check']=dict(state=verdict.state,ev=verdict.ev,
+                                        EKF2_EV_CTRL=packet.px4_ev_ctrl,EKF2_EVA_NOISE=packet.px4_eva_noise,
+                                        SENS_FLOW_SCALE=packet.px4_flow_scale,age_ms=packet.px4_params_age_ms)
+                                    if verdict.state in ('old','fail'):
+                                        event('param_check_failed',**stats['param_check'])
+                                        raise ParamCheckError(verdict.message)
+                                    if verdict.state=='wait':
+                                        if not param_wait_said: print(verdict.message,flush=True); param_wait_said=True
+                                        continue
+                                    if verdict.expect!=checked_expect:
+                                        print(verdict.message,flush=True); event('param_check',**stats['param_check'])
+                                        checked_expect=verdict.expect
+                                        command=build_experiment(mission_id,mission_mode if args.mode!='manual' else 'rectangle',
+                                            args.width,args.length,args.altitude,args.speed,
+                                            laps=args.laps if args.mode=='square-laps' else None,expect=verdict.expect)
                                 if args.mode!='manual':
-                                    if send_time is None and healthy(packet) and packet.px4_armed==0 and packet.passive==0:
+                                    if send_time is None and healthy(packet) and packet.px4_armed==0 and packet.passive==0 \
+                                            and (args.skip_param_check or checked_expect is not None):
                                         tx.sendto(command,(source,args.cmd_port)); stats['mission_sent']=True
                                         send_time=last_send=now; event('mission_requested',mission_id=mission_id)
                                     elif send_time is not None and not accepted and now-last_send>=1:
@@ -364,7 +408,14 @@ def main(argv=None):
                                     if packet.mission_id==mission_id:
                                         accepted=True
                                         if phase in (8,9,10,11):
-                                            stats['outcome']=PHASES[phase]; terminal=True; break
+                                            stats['outcome']=PHASES[phase]; terminal=True
+                                            if phase==10 and checked_expect is not None:
+                                                print('\nThe drone REJECTED the mission. It re-reads the PX4 parameters before arming, so\n'
+                                                      'if they changed after the laptop check (or PX4 did not answer), it refuses.\n'
+                                                      f'Last reported: EKF2_EV_CTRL {packet.px4_ev_ctrl}, EKF2_EVA_NOISE '
+                                                      f'{packet.px4_eva_noise:.3f} rad, SENS_FLOW_SCALE {packet.px4_flow_scale:.3f}. '
+                                                      'The ESP log (idf.py monitor) names the reason: "Mission refused".',flush=True)
+                                            break
                                 if now-last_print>5:
                                     print(f'PX4 packets={stats["telemetry_packets"]} ToF packets={stats["tof_packets"]} '
                                           f'sync={packet.sync_locked} rtt={packet.sync_rtt_us} us; sample age={packet.px4_pos_age_ms} ms')
@@ -404,6 +455,8 @@ def main(argv=None):
                 stats['outcome']='interrupted'; land_on_abort()
             except Exception:
                 land_on_abort(); raise
+    except ParamCheckError as exc:
+        stats['outcome']='param_check_failed'; stats['error']=str(exc); print(exc,flush=True)
     except (OSError,RuntimeError) as exc:
         stats['outcome']='error'; stats['error']=str(exc); print(f'Error: {exc}')
     finally:

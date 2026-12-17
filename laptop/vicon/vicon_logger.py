@@ -55,6 +55,7 @@ TRACKER_ITEM = struct.Struct('<BH24s6d')   # id, size, name, tx ty tz (mm), rx r
 TRACKER_ITEM_DATA = 72                      # name + 6 doubles: the "size" field
 
 ROOT = Path(__file__).resolve().parents[2]
+UNKNOWN_DUMP: Path | None = None              # set in main(): <out>/unknown_packet.bin
 FIELDS = ['host_receive_ns', 'host_monotonic_ns', 'source_ip', 'seq', 'frame', 'capture_unix_ns',
           'latency_s', 'rate_hz', 'subject', 'occluded', 'x_m', 'y_m', 'z_m', 'qx', 'qy', 'qz', 'qw',
           'rx_rad', 'ry_rad', 'rz_rad', 'yaw_deg']
@@ -78,7 +79,8 @@ def decode_tracker(data: bytes) -> list[dict] | None:
         rows.append(dict(frame=frame, subject=name.split(b'\0')[0].decode(errors='replace'), occluded=occluded,
                          x_m=tx / 1000, y_m=ty / 1000, z_m=tz / 1000, rx_rad=rx, ry_rad=ry, rz_rad=rz,
                          yaw_deg=round(math.degrees(rz), 3)))
-    return rows if rows and off == len(data) else None
+    # Tracker pads each packet with zeros up to its UDP buffer size: accept that padding
+    return rows if rows and not data[off:].strip(b'\0') else None
 
 
 def decode_any(data: bytes) -> list[dict]:
@@ -118,6 +120,8 @@ def udp_batches(bind: str, port: int):
             continue
         received, mono = time.time_ns(), time.monotonic_ns()
         rows = decode_any(data)
+        if not rows and UNKNOWN_DUMP is not None and not UNKNOWN_DUMP.exists():
+            UNKNOWN_DUMP.write_bytes(data)              # first unreadable packet, for checking its format
         yield rows, ip, received, mono, (0 if rows else len(data))
 
 
@@ -172,6 +176,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     out = args.out or ROOT / 'results' / 'vicon' / datetime.now().strftime('%Y%m%d-%H%M%S')
     out.mkdir(parents=True, exist_ok=True)
+    global UNKNOWN_DUMP
+    UNKNOWN_DUMP = out / 'unknown_packet.bin'
     batches = datastream_batches(args.datastream) if args.datastream else udp_batches(args.bind, args.port)
     (out / 'meta.json').write_text(json.dumps(dict(
         started_unix_ns=time.time_ns(), source=f'datastream {args.datastream}' if args.datastream else f'udp {args.port}', frame='Vicon global (z up), metres',
@@ -214,7 +220,7 @@ def main(argv=None) -> int:
                                      else '  waiting for Vicon packets (Tracker UDP stream or vicon_relay.py) ...'))
                     if stats['bad']:
                         print(f"  {stats['bad']} packets not understood (last {stats['bad_len']} bytes): "
-                              'send the first one to check the format')
+                              f'first one saved as {UNKNOWN_DUMP}')
                     stats.update(n=0, occ=0, lost=0, bad=0, subjects=set())
                     report = time.monotonic() + 2
         except KeyboardInterrupt:

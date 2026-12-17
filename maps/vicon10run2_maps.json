@@ -1,0 +1,45 @@
+{
+  "source": "results/mapping/8x8_15hz_run2_20261210_165524_axial/slam_result.npz",
+  "points": 2485,
+  "frame": "PX4 NED (x north, y east)",
+  "ndt": {
+    "file": "vicon10run2_ndt.bin",
+    "bytes": 12668,
+    "grid": [
+      21,
+      26
+    ],
+    "res": 0.5,
+    "items": 413
+  },
+  "icp": {
+    "file": "vicon10run2_icp.bin",
+    "bytes": 47292,
+    "grid": [
+      39,
+      48
+    ],
+    "res": 0.25,
+    "items": 2485
+  },
+  "field": {
+    "file": "vicon10run2_field.bin",
+    "bytes": 12340,
+    "grid": [
+      100,
+      123
+    ],
+    "res": 0.10000000149011612,
+    "items": 0
+  },
+  "field5": {
+    "file": "vicon10run2_field5.bin",
+    "bytes": 48795,
+    "grid": [
+      199,
+      245
+    ],
+    "res": 0.05000000074505806,
+    "items": 0
+  }
+}

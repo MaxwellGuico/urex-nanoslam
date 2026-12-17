@@ -123,6 +123,33 @@ static const char *health_fault(drone_state_t d, uint32_t now)
     return NULL;
 }
 static bool healthy(drone_state_t d, uint32_t now) { return health_fault(d, now) == NULL; }
+/* Re-read the PX4 parameters the test needs and compare (px4_params.h).
+ * Values from before the request do not count: QGC may have changed them. */
+static bool params_ok(const experiment_request_t *r)
+{
+    if (!r->check_params) return true;
+    uint32_t asked=(uint32_t)(esp_timer_get_time()/1000), waited=0;
+    mavlink_request_px4_params();
+    px4_params_t p=mavlink_get_px4_params();
+    while (!px4_params_fresh_since(&p,asked) && waited<EXPERIMENT_PARAM_WAIT_MS) {
+        vTaskDelay(pdMS_TO_TICKS(100)); waited+=100;
+        if (waited%500==0) mavlink_request_px4_params();
+        p=mavlink_get_px4_params();
+    }
+    if (!px4_params_fresh_since(&p,asked)) {
+        ESP_LOGE(TAG,"Mission refused: PX4 did not answer the parameter re-read within %d ms",
+                 EXPERIMENT_PARAM_WAIT_MS);
+        return false;
+    }
+    char why[96];
+    if (px4_params_check(&p,r->expect,why,sizeof why)) {
+        ESP_LOGE(TAG,"Mission refused, PX4 parameters wrong for this test: %s",why);
+        return false;
+    }
+    ESP_LOGI(TAG,"PX4 parameters as expected: EKF2_EV_CTRL %d, EKF2_EVA_NOISE %.3f, SENS_FLOW_SCALE %.3f",
+             (int)p.value[PX4P_EV_CTRL],(double)p.value[PX4P_EVA_NOISE],(double)p.value[PX4P_FLOW_SCALE]);
+    return true;
+}
 void experiment_task(void *arg)
 {
     (void)arg;
@@ -134,6 +161,10 @@ void experiment_task(void *arg)
         if (EXPERIMENT_IS_LAPS(request.mode))
             ESP_LOGI(TAG,"square laps: %u x (%.1f m x %.1f m)",experiment_square_laps(),
                      (double)request.length,(double)request.width);
+        /* Not the previous mission's terminal phase while the parameters are
+         * re-read: the laptop would take it as this mission's outcome. */
+        phase(EXP_IDLE,0);
+        if (!params_ok(&request)) { phase(EXP_REJECTED,0); continue; }
         drone_state_t home=mavlink_get_state();
         /* EV on: EKF2 jumps into the map frame when the ESP's first vision pose
          * arrives (position, and heading with EKF2_EV_CTRL yaw). Shift home by

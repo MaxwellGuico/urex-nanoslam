@@ -67,6 +67,10 @@ _TELEM_TIMING_FMT = "<QqIIHBBIBBBBI"
 _TELEM_TIMING_SIZE = struct.calcsize(_TELEM_TIMING_FMT)
 _TELEM_TOF_EXT_FMT = "<B"   # appended: ToF integration time (ms), 0 = ToF off
 _TELEM_BATT_FMT = "<H"      # appended after it: PX4 battery voltage (mV), 0 = unknown
+# Extension 5 (180 bytes): EKF2_EV_CTRL (-1 = not read), EKF2_EVA_NOISE (rad), SENS_FLOW_SCALE
+# (NaN = not read), age of the oldest (ms; 65535 = not all read), what the build sends EKF2
+# (0 nothing, 1 position + yaw, 2 yaw only). main/px4_params.h.
+_TELEM_PARAMS_FMT = "<bffHB"
 _TELEM_ATT_SIZE = struct.calcsize(_TELEM_ATT_FMT)        # 45 bytes
 
 
@@ -120,6 +124,11 @@ class TelemetryPacket:
     boot_id: Optional[int] = None
     tof_integration_ms: Optional[int] = None
     battery_v: Optional[float] = None   # None = older firmware or PX4 not reporting
+    px4_ev_ctrl: Optional[int] = None        # None = older firmware; -1 = not read from PX4 yet
+    px4_eva_noise: Optional[float] = None    # rad
+    px4_flow_scale: Optional[float] = None
+    px4_params_age_ms: Optional[int] = None  # 65535 = not all read
+    build_vision: Optional[int] = None       # 0 nothing to EKF2, 1 position + yaw, 2 yaw only
 
     @property
     def nav_state_name(self) -> str:
@@ -178,6 +187,11 @@ def parse_telemetry(data: bytes) -> Optional[TelemetryPacket]:
         (battery_mv,) = struct.unpack_from(_TELEM_BATT_FMT, data, batt_start)
         battery_v = battery_mv / 1000.0 if battery_mv else None
 
+    params = (None,)*5
+    params_start = batt_start + struct.calcsize(_TELEM_BATT_FMT)
+    if len(data) >= params_start + struct.calcsize(_TELEM_PARAMS_FMT):
+        params = struct.unpack_from(_TELEM_PARAMS_FMT, data, params_start)
+
     return TelemetryPacket(
         drone_id    = drone_id,
         ned_x       = ned_x,
@@ -226,6 +240,11 @@ def parse_telemetry(data: bytes) -> Optional[TelemetryPacket]:
         boot_id = timing[12],
         tof_integration_ms = tof_integration_ms,
         battery_v = battery_v,
+        px4_ev_ctrl = params[0],
+        px4_eva_noise = params[1],
+        px4_flow_scale = params[2],
+        px4_params_age_ms = params[3],
+        build_vision = params[4],
 
     )
 

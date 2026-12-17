@@ -82,6 +82,13 @@ typedef struct __attribute__((packed)) {
     uint8_t tof_integration_ms;
     /* Appended extension 4 (168 bytes): PX4 battery voltage, mV; 0 = unknown or older than 5 s */
     uint16_t battery_mv;
+    /* Appended extension 5 (180 bytes): PX4 parameters that decide what a test
+     * measures (px4_params.h), re-read every 2 s, and what this build sends EKF2. */
+    int8_t   px4_ev_ctrl;                   /* EKF2_EV_CTRL; -1 = not read yet     */
+    float    px4_eva_noise;                 /* EKF2_EVA_NOISE (rad); NaN = not read */
+    float    px4_flow_scale;                /* SENS_FLOW_SCALE; NaN = not read      */
+    uint16_t px4_params_age_ms;             /* oldest of the three; 65535 = not all read */
+    uint8_t  build_vision;                  /* 0 none, 1 position + yaw (loc), 2 yaw only (wall heading) */
 } wifi_telem_pkt_t;
 
 /* 88-byte native frame header, then side*side int16 distances and uint8 statuses.

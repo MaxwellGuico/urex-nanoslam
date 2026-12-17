@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "clock_sync.h"
+#include "px4_params.h"
 
 // ---------------------------------------------------------------------------
 // Configuration — adjust to your hardware
@@ -137,6 +138,14 @@ void mavlink_set_offboard_mode(void);
 void mavlink_send_land_command(void);
 /* Forced disarm (param2 21196): for experiment_task's touchdown check only. */
 void mavlink_force_disarm(void);
+
+// ---------------------------------------------------------------------------
+// PX4 parameter readback (px4_params.h): EKF2_EV_CTRL, EKF2_EVA_NOISE,
+// SENS_FLOW_SCALE. mavlink_task re-reads them every 2 s; telemetry reports
+// them and experiment_task checks them before a mission.
+// ---------------------------------------------------------------------------
+void mavlink_request_px4_params(void);       // ask PX4 for them now (thread-safe)
+px4_params_t mavlink_get_px4_params(void);
 
 // ---------------------------------------------------------------------------
 // Telemetry readback

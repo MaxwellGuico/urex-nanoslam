@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "px4_params.h"
 /* Command 0x07 on existing command port, no extra UDP ports. */
 #define CMD_EXPERIMENT 0x07
 #define EXPERIMENT_TAKEOFF_LAND 1
@@ -25,7 +26,17 @@ typedef enum {
     EXP_DWELL, EXP_LEG, EXP_LAND, EXP_DONE, EXP_ABORT, EXP_REJECTED,
     EXP_PILOT_TAKEOVER
 } experiment_phase_t;
-typedef struct { uint32_t id; uint8_t mode; float width, length, altitude, speed; uint8_t laps; /* mode 4; 0 = default */ } experiment_request_t;
+typedef struct {
+    uint32_t id; uint8_t mode; float width, length, altitude, speed;
+    uint8_t laps;                  /* mode 4; 0 = default */
+    /* PX4 parameters the test needs (px4_params.h), from the laptop's 33-byte
+     * command. Read fresh from PX4 before arming; a mismatch rejects the
+     * mission. false = older laptop script: no check. */
+    bool check_params;
+    px4_params_expect_t expect;
+} experiment_request_t;
+/* Time PX4 has to answer the parameter re-read before a mission is refused */
+#define EXPERIMENT_PARAM_WAIT_MS 3000
 typedef struct {
     uint32_t id; uint8_t phase, corner;
     uint32_t settled_ms;    /* EXP_DWELL: how long the hover has been stable (0 = not yet) */

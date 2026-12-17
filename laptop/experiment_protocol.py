@@ -91,9 +91,13 @@ def mission_waypoints(mode: str, width=1., length=1., laps=SQUARE_LAPS):
         return [(0,0)]+[(length,0),(length,width),(0,width),(0,0)]*laps
     return [(0,0)]
 
-def build_experiment(mission_id: int, mode: str, width=1., length=1., altitude=.5, speed=.3, laps=None):
+def build_experiment(mission_id: int, mode: str, width=1., length=1., altitude=.5, speed=.3, laps=None,
+                     expect=None):
     """laps (square-laps only): appended as byte 23; None sends the 23-byte
-    command, which flies the firmware default (SQUARE_LAPS)."""
+    command, which flies the firmware default (SQUARE_LAPS).
+    expect: (EKF2_EV_CTRL, EKF2_EVA_NOISE or None, SENS_FLOW_SCALE or None): the 33-byte
+    command (laps byte 0 = default), and the drone re-reads these from PX4 and
+    refuses the mission if they differ (main/px4_params.h)."""
     if not 0<mission_id<2**32 or mode not in MODE_CODES:
         raise ValueError('Invalid mission ID or mode')
     if laps is not None and mode not in ('square-laps','corner-laps'):
@@ -109,7 +113,91 @@ def build_experiment(mission_id: int, mode: str, width=1., length=1., altitude=.
     for value,low,high in limits:
         if not math.isfinite(value) or not low<=value<=high: raise ValueError('Mission parameters outside firmware limits')
     command=COMMAND.pack(2,7,MODE_CODES[mode],mission_id,width,length,altitude,speed)
+    if expect is not None:
+        ev,eva,flow=expect
+        if not -1<ev<128: raise ValueError('EKF2_EV_CTRL outside int8')
+        nan=float('nan')
+        return command+bytes([laps or 0])+EXPECT.pack(ev,nan if eva is None else eva,nan if flow is None else flow)
     return command+bytes([laps]) if laps is not None else command
+
+
+# --- PX4 parameter check (main/px4_params.h) -------------------------------------
+# What each kind of test needs from PX4. --ev auto picks from what the build sends EKF2
+# (telemetry build_vision: 1 = loc build, 2 = wall heading, 0 = nothing).
+EXPECT = struct.Struct('<bff')
+EV_PROFILES = {
+    'loc':  dict(ev_ctrl=9, eva_noise=0.32, what='map localisation fused (position + yaw)',
+                 file='qgc-params/urex-drone-loc-ev-on-v116.params'),
+    'head': dict(ev_ctrl=8, eva_noise=0.05, what='wall heading fused (yaw only)',
+                 file='qgc-params/urex-drone-head-ev-yaw-v116.params'),
+    'off':  dict(ev_ctrl=0, eva_noise=None, what='optical flow only (external vision ignored)',
+                 file='qgc-params/urex-drone-ev-off.params'),
+}
+BUILD_VISION_EV = {0: 'off', 1: 'loc', 2: 'head'}
+PARAM_MAX_AGE_MS = 5000   # firmware re-reads every 2 s
+FLOAT_TOL = 0.005         # PX4P_FLOAT_TOL
+
+
+def expected_flow_scale(drone_id: int, path=Path(__file__).resolve().parents[1]/'config'/'px4_expected.json'):
+    """SENS_FLOW_SCALE tuned for this drone (config/px4_expected.json), or None."""
+    import json
+    try: table=json.loads(Path(path).read_text())
+    except FileNotFoundError: return None
+    return table.get(str(drone_id),{}).get('SENS_FLOW_SCALE')
+
+
+@dataclass(frozen=True)
+class ParamVerdict:
+    state: str          # 'ok', 'wait' (not read yet), 'fail', 'old' (firmware without the report)
+    ev: str | None      # profile checked
+    message: str
+    expect: tuple | None = None   # for build_experiment(expect=...)
+
+
+def _deg(rad): return f'{math.degrees(rad):.2f} deg in QGC'
+
+
+def check_px4_params(packet, ev='auto', flow_scale=None) -> ParamVerdict:
+    """Compare the PX4 parameters in a telemetry packet with what the test needs."""
+    if packet.px4_ev_ctrl is None:
+        return ParamVerdict('old', None,
+            'This firmware does not report PX4 parameters, so the parameter check cannot run.\n'
+            '  Rebuild and reflash the build (any build from 18 Dec 2026 on reports them),\n'
+            '  or add --skip-param-check to fly without the check.')
+    if ev=='auto':
+        ev=BUILD_VISION_EV.get(packet.build_vision,'off')
+    want=EV_PROFILES[ev]
+    if packet.px4_ev_ctrl<0 or packet.px4_params_age_ms is None or packet.px4_params_age_ms>PARAM_MAX_AGE_MS:
+        return ParamVerdict('wait', ev, 'waiting for the drone to read EKF2_EV_CTRL, EKF2_EVA_NOISE and '
+                            'SENS_FLOW_SCALE from PX4 ...')
+    rows=[]; bad=[]
+    def row(name, have, need, fmt, ok):
+        rows.append(f'  {"OK " if ok else "BAD"}  {name:<16} = {fmt(have):<24} expected {fmt(need) if need is not None else "(not checked)"}')
+        if not ok: bad.append(name)
+    row('EKF2_EV_CTRL', packet.px4_ev_ctrl, want['ev_ctrl'], str, packet.px4_ev_ctrl==want['ev_ctrl'])
+    eva=want['eva_noise']
+    row('EKF2_EVA_NOISE', packet.px4_eva_noise, eva, lambda v: f'{v:.3f} rad ({_deg(v)})',
+        eva is None or abs(packet.px4_eva_noise-eva)<=FLOAT_TOL)
+    fs=packet.px4_flow_scale
+    row('SENS_FLOW_SCALE', fs, flow_scale, lambda v: f'{v:.3f}',
+        flow_scale is None or (math.isfinite(fs) and abs(fs-flow_scale)<=FLOAT_TOL))
+    head=f'PX4 parameters for this test: {ev} = {want["what"]}'
+    if not bad:
+        return ParamVerdict('ok', ev, head+'\n'+'\n'.join(rows), (want['ev_ctrl'], eva, flow_scale))
+    fix=[]
+    if set(bad)&{'EKF2_EV_CTRL','EKF2_EVA_NOISE'}:
+        fix.append(f'  In QGC: Parameters > Tools > Load from file > {want["file"]}')
+    if 'SENS_FLOW_SCALE' in bad:
+        fix.append(f'  Set SENS_FLOW_SCALE to {flow_scale:.2f} in QGC (or update config/px4_expected.json '
+                   'after a new calibration)')
+    fix.append('  Reboot the flight controller, then run this command again.')
+    other=[k for k in EV_PROFILES if k!=ev and EV_PROFILES[k]['ev_ctrl']==packet.px4_ev_ctrl]
+    if other and 'EKF2_EV_CTRL' in bad:
+        fix.append(f'  (PX4 is set up for --ev {other[0]}: {EV_PROFILES[other[0]]["what"]}. If that is the '
+                   f'test you meant, pass --ev {other[0]}.)')
+    return ParamVerdict('fail', ev,
+        '\n' + '='*78 + f'\nPARAMETER CHECK FAILED: mission NOT sent ({", ".join(bad)} wrong)\n'
+        + head+'\n'+'\n'.join(rows)+'\nFix:\n'+'\n'.join(fix)+'\n'+'='*78)
 
 
 def map_to_start(north: float, east: float, start_north: float, start_east: float, start_yaw_deg: float):

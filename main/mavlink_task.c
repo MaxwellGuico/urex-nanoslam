@@ -128,6 +128,7 @@ typedef struct {
 // ---------------------------------------------------------------------------
 static setpoint_t    s_sp;
 static drone_state_t s_state;
+static px4_params_t s_params;     // PX4 parameter readback (s_state_mutex)
 static uint32_t      s_sp_update_ms;   // timestamp of last setpoint update
 
 static SemaphoreHandle_t s_sp_mutex;
@@ -284,6 +285,24 @@ static void request_message_interval(uint32_t message_id, uint32_t interval_us)
         0.0f
     );
     send_message(&msg);
+}
+
+void mavlink_request_px4_params(void)
+{
+    for (int i = 0; i < PX4P_COUNT; ++i) {
+        mavlink_message_t msg;
+        mavlink_msg_param_request_read_pack(OBC_SYSID, OBC_COMPID, &msg,
+                                            PX4_SYSID, PX4_COMPID, px4_param_name(i), -1);
+        send_message(&msg);
+    }
+}
+
+px4_params_t mavlink_get_px4_params(void)
+{
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    px4_params_t out = s_params;
+    xSemaphoreGive(s_state_mutex);
+    return out;
 }
 
 static void request_pose_streams(void)
@@ -659,6 +678,15 @@ static void parse_incoming(void)
             break;
         }
 
+        case MAVLINK_MSG_ID_PARAM_VALUE: {
+            mavlink_param_value_t pv;
+            mavlink_msg_param_value_decode(&msg, &pv);
+            xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+            px4_params_update(&s_params, pv.param_id, pv.param_value, pv.param_type, now_ms);
+            xSemaphoreGive(s_state_mutex);
+            break;
+        }
+
         case MAVLINK_MSG_ID_COMMAND_ACK: {
             mavlink_command_ack_t ack;
             mavlink_msg_command_ack_decode(&msg, &ack);
@@ -684,6 +712,7 @@ void mavlink_task_init(void)
     // Zero state
     memset(&s_sp,    0, sizeof(s_sp));
     memset(&s_state, 0, sizeof(s_state));
+    memset(&s_params, 0, sizeof(s_params));
     clock_sync_reset(&s_clock);
     s_timesync_sent_us=0;
     s_pos_rx_count = 0;
@@ -850,8 +879,10 @@ void mavlink_task(void *arg)
     mavlink_bridge_init();
 
     request_pose_streams();
+    mavlink_request_px4_params();
 
     // ---- Timing state ----
+    uint32_t   last_param_request_ms = (uint32_t)(esp_timer_get_time() / 1000);
     TickType_t last_wake_tick = xTaskGetTickCount();
     uint32_t   last_hb_ms     = 0;
     uint32_t last_sp_ms = 0, last_sync_ms = 0;
@@ -887,6 +918,13 @@ void mavlink_task(void *arg)
                                      0, s_timesync_sent_us * 1000, PX4_SYSID, PX4_COMPID);
             send_message(&sync);
             last_sync_ms = now_ms;
+        }
+
+        // 0.5 Hz: re-read the PX4 parameters that decide what a test measures
+        // (QGC edits change them at any time; 3 short messages)
+        if (now_ms - last_param_request_ms >= 2000) {
+            mavlink_request_px4_params();
+            last_param_request_ms = now_ms;
         }
 
         // QGC -> PX4, then PX4 -> (QGC + s_state)

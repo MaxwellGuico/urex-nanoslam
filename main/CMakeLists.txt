@@ -22,6 +22,7 @@ idf_component_register(
         "experiment_task.c"
         "experiment_plan.c"
         "mavlink_task.c"
+        "px4_params.c"
         "slam_bridge.c"
         "team_task.c"
         "team_head.c"

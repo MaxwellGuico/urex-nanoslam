@@ -1,0 +1,4 @@
+{
+  "_comment": "Per-drone PX4 parameters that laptop/run_experiment.py checks before a mission (keyed by CONFIG_DRONE_ID). SENS_FLOW_SCALE: tuned per drone and floor; update after each calibration. A drone not listed is not checked.",
+  "6": {"SENS_FLOW_SCALE": 0.90}
+}

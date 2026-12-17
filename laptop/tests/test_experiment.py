@@ -166,7 +166,7 @@ def test_autonomous_receiver_waits_for_sync_and_tracks_ack(tmp_path,profile,side
             '--mode','rectangle','--execute','--timeout','3','--preflight-timeout','2',
             '--profile',profile,
             '--telem-port',str(ports[0]),'--tof-port',str(ports[1]),'--cmd-port',str(ports[2]),
-            '--width','2','--length','3','--output',str(output)],
+            '--width','2','--length','3','--output',str(output),'--skip-param-check'],   # 165-byte telemetry
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         try:
             assert 'Recording to' in process.stdout.readline()
@@ -350,3 +350,84 @@ def test_prepare_loc_measured_map_keeps_ring_cal_and_reads_start(tmp_path):
     lines=(tmp_path/'build-experiments/rectangle-8x8_15-loc-mcl-viconroom-start/sdkconfig').read_text().splitlines()
     assert 'CONFIG_LOC_START_X_MM=500' in lines and 'CONFIG_LOC_START_Y_MM=0' in lines
     assert not any(l.startswith('CONFIG_TOF_RING_CAL') or l=='# CONFIG_TOF_RING_CAL is not set' for l in lines)
+
+
+def params_telemetry(ev=9, eva=.32, flow=.9, age=800, vision=1, **kw):
+    """Telemetry with extensions 3-5 (180 bytes, main/wifi_task.h)."""
+    return telemetry(**kw)+struct.pack('<BH',10,11800)+struct.pack('<bffHB',ev,eva,flow,age,vision)
+
+def test_param_telemetry_and_33_byte_command():
+    data=params_telemetry()
+    assert len(data)==180
+    p=parse_telemetry(data)
+    assert p.px4_ev_ctrl==9 and p.px4_eva_noise==pytest.approx(.32) and p.px4_flow_scale==pytest.approx(.9)
+    assert p.px4_params_age_ms==800 and p.build_vision==1 and p.battery_v==pytest.approx(11.8)
+    assert parse_telemetry(data[:168]).px4_ev_ctrl is None
+    command=build_experiment(9,'goto',1.,4.,.5,.3,expect=(9,.32,None))
+    assert len(command)==33 and command[23]==0
+    ev,eva,flow=struct.unpack_from('<bff',command,24)
+    assert ev==9 and eva==pytest.approx(.32) and math.isnan(flow)
+    assert build_experiment(9,'square-laps',3,5,.5,.3,laps=2,expect=(0,None,.9))[23]==2
+
+def test_param_check_verdicts():
+    from experiment_protocol import check_px4_params
+    ok=check_px4_params(parse_telemetry(params_telemetry()),'auto',.9)
+    assert ok.state=='ok' and ok.ev=='loc' and ok.expect==(9,.32,.9)
+    # 17 Dec block 3: loc build, PX4 still EV off -> refused, and the right file named
+    bad=check_px4_params(parse_telemetry(params_telemetry(ev=0,eva=.05)),'auto',.9)
+    assert bad.state=='fail' and 'EKF2_EV_CTRL' in bad.message and 'urex-drone-loc-ev-on-v116.params' in bad.message
+    assert '--ev off' in bad.message and '18.33 deg' in bad.message and '2.86 deg' in bad.message
+    # the same PX4 setup is right for a flow-only flight with the loc build (block 1)
+    assert check_px4_params(parse_telemetry(params_telemetry(ev=0,eva=.05)),'off',.9).state=='ok'
+    head=check_px4_params(parse_telemetry(params_telemetry(ev=8,eva=.05,vision=2)),'auto',None)
+    assert head.state=='ok' and head.ev=='head' and head.expect==(8,.05,None)
+    assert check_px4_params(parse_telemetry(params_telemetry(ev=8,eva=.32,vision=2)),'auto',None).state=='fail'
+    flow=check_px4_params(parse_telemetry(params_telemetry(flow=1.)),'loc',.9)
+    assert flow.state=='fail' and 'SENS_FLOW_SCALE' in flow.message and 'Load from file' not in flow.message
+    assert check_px4_params(parse_telemetry(params_telemetry(ev=-1,age=65535)),'loc',.9).state=='wait'
+    assert check_px4_params(parse_telemetry(params_telemetry(age=9000)),'loc',.9).state=='wait'
+    assert check_px4_params(parse_telemetry(telemetry()),'loc',.9).state=='old'
+
+def test_expected_flow_scale(tmp_path):
+    from experiment_protocol import expected_flow_scale
+    assert expected_flow_scale(6)==pytest.approx(.9)
+    assert expected_flow_scale(99) is None
+    assert expected_flow_scale(6,tmp_path/'missing.json') is None
+
+
+@pytest.mark.parametrize('ev_ctrl,sent', [(0,False),(9,True)])
+def test_mission_only_sent_with_the_right_px4_parameters(tmp_path,ev_ctrl,sent):
+    """17 Dec block 3 again: loc build, PX4 EKF2_EV_CTRL 0 -> nothing sent, clear error."""
+    ports=[free_port(),free_port(),free_port()]
+    while len(set(ports))!=3: ports=[free_port(),free_port(),free_port()]
+    output=tmp_path/'params'
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as commands, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as tx:
+        commands.bind(('127.0.0.1',ports[2])); commands.settimeout(1)
+        process=subprocess.Popen([sys.executable,'-u',str(ROOT/'laptop/run_experiment.py'),
+            '--mode','goto','--target','4','1','--execute','--timeout','3','--preflight-timeout','2',
+            '--drone-id','0','--flow-scale','0.9','--no-loc-receive',
+            '--telem-port',str(ports[0]),'--tof-port',str(ports[1]),'--cmd-port',str(ports[2]),
+            '--output',str(output)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            assert 'Recording to' in process.stdout.readline()
+            tx.sendto(params_telemetry(ev=-1,age=65535),('127.0.0.1',ports[0])); time.sleep(.05)   # not read yet: wait
+            tx.sendto(params_telemetry(ev=ev_ctrl,eva=.32 if ev_ctrl else .05),('127.0.0.1',ports[0]))
+            if not sent:
+                stdout,stderr=process.communicate(timeout=5)
+                assert process.returncode!=0
+                assert 'PARAMETER CHECK FAILED' in stdout and 'urex-drone-loc-ev-on-v116.params' in stdout,stdout
+                with pytest.raises(socket.timeout): commands.recvfrom(4096)
+                summary=json.loads((output/'summary.json').read_text())
+                assert summary['outcome']=='param_check_failed' and not summary['mission_sent']
+                return
+            data,_=commands.recvfrom(4096)
+            assert len(data)==33 and struct.unpack_from('<b',data,24)[0]==9
+            mission=struct.unpack_from('<I',data,3)[0]
+            tx.sendto(params_telemetry(phase=8,mission=mission),('127.0.0.1',ports[0]))
+            stdout,stderr=process.communicate(timeout=5)
+            assert process.returncode==0,(stdout,stderr)
+            assert 'OK   EKF2_EV_CTRL' in stdout
+            summary=json.loads((output/'summary.json').read_text())
+            assert summary['outcome']=='DONE' and summary['param_check']['EKF2_EV_CTRL']==9
+        finally:
+            if process.poll() is None: process.kill(); process.wait()

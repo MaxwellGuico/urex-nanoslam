@@ -28,7 +28,7 @@ static const char *TAG = "wifi";
 static uint32_t s_boot_id;
 _Static_assert(sizeof(wifi_tof_record_header_t)==88, "Native record header changed");
 
-_Static_assert(sizeof(wifi_telem_pkt_t) == 168, "Telemetry wire layout changed");
+_Static_assert(sizeof(wifi_telem_pkt_t) == 180, "Telemetry wire layout changed");
 _Static_assert(sizeof(wifi_tof_debug_pkt_t) == 203, "ToF debug wire layout changed");
 
 /* Cruise altitude for CMD_GOTO — must match CRUISE_ALT_M in main.c */
@@ -405,11 +405,18 @@ void wifi_task(void *arg)
             uint8_t cmd_buf[256];
             int len = recvfrom(rx_sock, cmd_buf, sizeof(cmd_buf), 0, NULL, NULL);
             if (len >= 2 && cmd_buf[0] == WIFI_PKT_CMD) {
-                if (cmd_buf[1] == CMD_EXPERIMENT && (len==23 || len==24)) {
-                    experiment_request_t r={.mode=cmd_buf[2], .laps=(uint8_t)(len==24 ? cmd_buf[23] : 0)};
+                /* 23 bytes; 24 = + laps; 33 = + laps, expected EKF2_EV_CTRL (int8),
+                 * EKF2_EVA_NOISE and SENS_FLOW_SCALE (float, NaN = not checked) */
+                if (cmd_buf[1] == CMD_EXPERIMENT && (len==23 || len==24 || len==33)) {
+                    experiment_request_t r={.mode=cmd_buf[2], .laps=(uint8_t)(len>=24 ? cmd_buf[23] : 0)};
                     memcpy(&r.id,cmd_buf+3,4);
                     memcpy(&r.width,cmd_buf+7,4); memcpy(&r.length,cmd_buf+11,4);
                     memcpy(&r.altitude,cmd_buf+15,4); memcpy(&r.speed,cmd_buf+19,4);
+                    if (len==33) {
+                        r.check_params=true;
+                        r.expect.ev_ctrl=(int8_t)cmd_buf[24];
+                        memcpy(&r.expect.eva_noise,cmd_buf+25,4); memcpy(&r.expect.flow_scale,cmd_buf+29,4);
+                    }
                     if (!experiment_submit(&r)) ESP_LOGW(TAG,"Experiment command rejected");
                 } else if (cmd_buf[1] == CMD_LOC_UPLOAD) {
                     ESP_LOGI(TAG, "CMD_LOC_UPLOAD");
@@ -511,6 +518,29 @@ void wifi_task(void *arg)
         pkt.passive=1;
 #endif
         pkt.boot_id=s_boot_id;
+        /* PX4 parameters (re-read every 2 s), for the laptop's preflight check */
+        {
+            px4_params_t pp=mavlink_get_px4_params();
+            uint32_t oldest=0;
+            bool all=true;
+            for (int i=0;i<PX4P_COUNT;++i) {
+                if (!pp.have[i]) { all=false; break; }
+                uint32_t age=now_ms-pp.rx_ms[i];
+                if ((int32_t)age<0) age=0;
+                if (age>oldest) oldest=age;
+            }
+            pkt.px4_ev_ctrl = pp.have[PX4P_EV_CTRL] ? (int8_t)pp.value[PX4P_EV_CTRL] : -1;
+            pkt.px4_eva_noise = pp.have[PX4P_EVA_NOISE] ? pp.value[PX4P_EVA_NOISE] : NAN;
+            pkt.px4_flow_scale = pp.have[PX4P_FLOW_SCALE] ? pp.value[PX4P_FLOW_SCALE] : NAN;
+            pkt.px4_params_age_ms = all ? (oldest>65534 ? 65534 : (uint16_t)oldest) : 65535;
+        }
+#if CONFIG_LOC_ENABLED
+        pkt.build_vision = 1;            /* sends position + yaw: EKF2_EV_CTRL 9 */
+#elif (CONFIG_HEAD_ENABLED && CONFIG_HEAD_SEND) || (CONFIG_TEAMMERGE_HEADING && CONFIG_TEAMMERGE_HEADING_SEND)
+        pkt.build_vision = 2;            /* sends yaw only: EKF2_EV_CTRL 8 */
+#else
+        pkt.build_vision = 0;            /* sends nothing to EKF2 */
+#endif
         /* ---- Send telemetry ---- */
         send(tx_sock, &pkt, sizeof(pkt), MSG_DONTWAIT);
 
