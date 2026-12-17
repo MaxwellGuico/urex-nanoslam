@@ -23,6 +23,7 @@ unsigned experiment_waypoint_count(uint8_t mode)
     case 3: return 6;   /* home, 4 corners, home */
     case 4: return 2 + 4 * s_laps;   /* home, 4 corners x laps, home */
     case 5: return 1 + 4 * s_laps;   /* home, then per lap 3 corners and home */
+    case 6: return 2;   /* home, target (land there) */
     default: return 1;  /* takeoff-land: home only */
     }
 }
@@ -39,6 +40,7 @@ experiment_xy_t experiment_waypoint(uint8_t mode, unsigned index, float length, 
         }
     }
     if (mode == 2) return experiment_corner(index, length, width);
+    if (mode == 6) return index == 1 ? (experiment_xy_t){length, width} : (experiment_xy_t){0, 0};
     if (mode == 4) {   /* mode 3's square, flown s_laps times */
         if (index == 0 || index > 4u * s_laps) return (experiment_xy_t){0, 0};
         return experiment_waypoint(3, 1 + (index - 1) % 4, length, width);

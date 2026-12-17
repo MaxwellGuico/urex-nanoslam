@@ -170,6 +170,7 @@ menu "Drone Configuration"
           offboard yaw step (MPC_YAWRAUTO_MAX is for auto modes). Wall-heading
           skips ToF frames above 10 deg/s, so it is blind during a turn.
 
+    config EXPERIMENT_TOUCHDOWN_DISARM
         bool "Cut the motors at touchdown (forced disarm) during an experiment landing"
         depends on EXPERIMENT_MISSION_ENABLED
         default y
@@ -428,9 +429,10 @@ menu "Drone Configuration"
         int "Laptop UDP port for merge reports"
         depends on TEAMMERGE_ENABLED
         range 1 65535
-        default 5009
+        default 5010
         help
-          laptop/team_receive.py listens there.
+          laptop/team_receive.py listens there. Not 5009: that is the
+          localisation log upload (LOC_UPLOAD_PORT, loc_receive.py).
 
     config TEAMMERGE_HEADING
         bool "Correct the heading from wall directions (RC or carried)"

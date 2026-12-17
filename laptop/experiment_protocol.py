@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 import math
+from pathlib import Path
 import struct
 HEADER = struct.Struct('<8B3I6Qq2IH2B')
 COMMAND = struct.Struct('<BBBI4f')
@@ -66,7 +67,9 @@ def decode_native(data: bytes) -> NativeFrame | None:
 
 # Firmware mission codes (main/experiment_task.h). 'rectangle-centred' takes
 # off at the middle of the bottom (south) edge and needs firmware with mode 3.
-MODE_CODES={'takeoff-land':1,'rectangle':2,'rectangle-centred':3,'square-laps':4,'corner-laps':5}
+# 'goto' (6): fly to one point (length forward, width right of the start box; either
+# may be negative), hover 5 s there and land there.
+MODE_CODES={'takeoff-land':1,'rectangle':2,'rectangle-centred':3,'square-laps':4,'corner-laps':5,'goto':6}
 SQUARE_LAPS=4  # EXPERIMENT_SQUARE_LAPS in main/experiment_plan.h (default)
 SQUARE_LAPS_MAX=10  # EXPERIMENT_SQUARE_LAPS_MAX
 
@@ -82,6 +85,8 @@ def mission_waypoints(mode: str, width=1., length=1., laps=SQUARE_LAPS):
     if mode=='square-laps':
         h=width/2
         return [(0,0)]+[(0,-h),(length,-h),(length,h),(0,h)]*laps+[(0,0)]
+    if mode=='goto':
+        return [(0,0),(length,width)]
     if mode=='corner-laps':   # takeoff at the back-left corner
         return [(0,0)]+[(length,0),(length,width),(0,width),(0,0)]*laps
     return [(0,0)]
@@ -95,10 +100,37 @@ def build_experiment(mission_id: int, mode: str, width=1., length=1., altitude=.
         raise ValueError('laps only for square-laps / corner-laps')
     if laps is not None and not 1<=laps<=SQUARE_LAPS_MAX:
         raise ValueError('laps outside firmware limits')
-    for value,low,high in ((width,.2,10),(length,.2,10),(altitude,.3,2),(speed,.05,.5)):
+    if mode=='goto':
+        limits=((width,-10,10),(length,-10,10),(altitude,.3,2),(speed,.05,.5))
+        if math.isfinite(width) and math.isfinite(length) and math.hypot(width,length)<.2:
+            raise ValueError('goto target must be at least 0.2 m from the start box')
+    else:
+        limits=((width,.2,10),(length,.2,10),(altitude,.3,2),(speed,.05,.5))
+    for value,low,high in limits:
         if not math.isfinite(value) or not low<=value<=high: raise ValueError('Mission parameters outside firmware limits')
     command=COMMAND.pack(2,7,MODE_CODES[mode],mission_id,width,length,altitude,speed)
     return command+bytes([laps]) if laps is not None else command
+
+
+def map_to_start(north: float, east: float, start_north: float, start_east: float, start_yaw_deg: float):
+    """A point in the localisation map frame (PX4 NED of the mapping run, metres) as
+    (forward, right) of the start box, whose pose in the map is start_* (yaw in degrees
+    clockwise from map north, as CONFIG_LOC_START_YAW_CDEG / 100). This is how the
+    firmware lays a mission out once EKF2 is in the map frame."""
+    yaw=math.radians(start_yaw_deg)
+    dn,de=north-start_north,east-start_east
+    return dn*math.cos(yaw)+de*math.sin(yaw), -dn*math.sin(yaw)+de*math.cos(yaw)
+
+
+def read_loc_start(sdkconfig) -> tuple[float, float, float]:
+    """(north m, east m, yaw deg) of CONFIG_LOC_START_* in a build's sdkconfig."""
+    values={}
+    for line in Path(sdkconfig).read_text().splitlines():
+        for key in ('CONFIG_LOC_START_X_MM','CONFIG_LOC_START_Y_MM','CONFIG_LOC_START_YAW_CDEG'):
+            if line.startswith(key+'='): values[key]=int(line.split('=',1)[1])
+    if len(values)!=3: raise ValueError(f'{sdkconfig}: no CONFIG_LOC_START_* (not a --loc build?)')
+    return (values['CONFIG_LOC_START_X_MM']/1000, values['CONFIG_LOC_START_Y_MM']/1000,
+            values['CONFIG_LOC_START_YAW_CDEG']/100)
 
 
 # Wall-direction heading state (main/wifi_task.c, CONFIG_HEAD_ENABLED), 10 Hz on the

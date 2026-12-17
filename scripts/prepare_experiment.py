@@ -25,6 +25,14 @@ def main():
                     help='Start box moved FWD m forward / RIGHT m right of the run 11 start box '
                          '(maps/room_measured.json start_box_in_map); sets CONFIG_LOC_START_*. '
                          'e.g. 0 -1.5 for a box 1.5 m to the left')
+    ap.add_argument('--loc-start-map',nargs=3,type=float,metavar=('NORTH','EAST','YAW_DEG'),
+                    help='Start box pose in the map frame (metres, degrees clockwise from map north); sets '
+                         'CONFIG_LOC_START_*. Needed for maps outside the run 11 / room frame, e.g. a SLAM map: '
+                         'use the mapping run\'s first pose and put the drone where that run took off')
+    ap.add_argument('--ring-cal',choices=('auto','on','off'),default='auto',
+                    help='CONFIG_TOF_RING_CAL (drone 8 sensor angles). auto: off for --loc against a SLAM map '
+                         '(those maps are projected on the laptop with the nominal angles, so live scans must '
+                         'use them too), otherwise the Kconfig default (on)')
     ap.add_argument('--slam-interval-ms',type=int,
                     help='NanoSLAM pose interval (default 1500). The graph holds 64 poses, so '
                          'flights longer than ~90 s need e.g. 2000')
@@ -64,6 +72,14 @@ def main():
         ap.error('--head / --head-log-only need a mission stage (takeoff-land, rectangle) and a ToF profile')
     if head and args.loc:
         ap.error('--head / --head-log-only cannot be combined with --loc: both send external vision to EKF2')
+    if args.loc_start and args.loc_start_map:
+        ap.error('use only one of --loc-start and --loc-start-map')
+    if (args.loc_start or args.loc_start_map) and not args.loc:
+        ap.error('--loc-start / --loc-start-map need --loc')
+    if args.loc and args.loc_map and not args.loc_start_map and not args.loc_map.startswith(('run11','room')) \
+            and not (ROOT/'maps'/f'{args.loc_map}_measured.json').exists():
+        ap.error(f'--loc-map {args.loc_map} is not in the run 11 / room frame: give the start box pose in that map '
+                 'with --loc-start-map NORTH EAST YAW_DEG (for a SLAM map, the mapping run\'s first pose)')
     if args.loc and (args.slam or args.profile=='off'):
         ap.error('--loc needs a ToF profile and cannot be combined with --slam')
     if args.tof_debug and args.profile!='8x8_15':
@@ -92,7 +108,7 @@ def main():
     for line in secrets_file.read_text().splitlines():
         if line.startswith('CONFIG_') and '=' in line:
             key,value=line.split('=',1); secrets[key]=value
-    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-loc-"+args.loc if args.loc else ""}{"-"+args.loc_map if args.loc and args.loc_map else ""}{"-start" if args.loc and args.loc_start else ""}{"-head" if args.head else ""}{"-headlog" if args.head_log_only else ""}{"-headbench" if args.head_bench else ""}{"-yaw" if args.yaw_to_travel else ""}{"-"+args.name if args.name else ""}'
+    directory=ROOT/'build-experiments'/f'{args.stage}-{args.profile}{"-slam" if args.slam else ""}{"-loc-"+args.loc if args.loc else ""}{"-"+args.loc_map if args.loc and args.loc_map else ""}{"-start" if args.loc and args.loc_start else ""}{"-startmap" if args.loc and args.loc_start_map else ""}{"-head" if args.head else ""}{"-headlog" if args.head_log_only else ""}{"-headbench" if args.head_bench else ""}{"-yaw" if args.yaw_to_travel else ""}{"-"+args.name if args.name else ""}'
     directory.mkdir(parents=True,exist_ok=True)
     config=directory/'sdkconfig'
     # Start with the local working hardware/network settings; never print credentials.
@@ -120,6 +136,18 @@ def main():
         settings['CONFIG_VL53L5CX_DISABLE_'+field]='y'
     lines=[line for line in text.splitlines() if not any(line.startswith(k+'=') or line==f'# {k} is not set' for k in settings)]
     lines += [f'# {k} is not set' if v=='n' else f'{k}={v}' for k,v in settings.items()]
+    ring_cal=args.ring_cal
+    if ring_cal=='auto' and args.loc:
+        import json
+        info=ROOT/'maps'/f'{args.loc_map or "run11"}_maps.json'
+        source=json.loads(info.read_text()).get('source','') if info.exists() else ''
+        ring_cal='off' if source.endswith('.npz') else 'auto'
+        if ring_cal=='off':
+            print(f'ToF ring calibration OFF: maps/{args.loc_map or "run11"} is a SLAM map projected with the nominal '
+                  'sensor angles (--ring-cal on to override)')
+    if ring_cal!='auto':
+        lines=[line for line in lines if not (line.startswith('CONFIG_TOF_RING_CAL=') or line=='# CONFIG_TOF_RING_CAL is not set')]
+        lines.append('CONFIG_TOF_RING_CAL=y' if ring_cal=='on' else '# CONFIG_TOF_RING_CAL is not set')
     if args.loc:
         # Method fragment on top: CONFIG_X=value or '# CONFIG_X is not set' lines
         fragment={}
@@ -127,15 +155,30 @@ def main():
             line=line.strip()
             if line.startswith('CONFIG_') and '=' in line: fragment[line.split('=',1)[0]]=line
             elif line.startswith('# CONFIG_') and line.endswith(' is not set'): fragment[line[2:-11]]=line
+        if args.loc_start_map:
+            n,e,yd=args.loc_start_map
+            fragment['CONFIG_LOC_START_X_MM']=f'CONFIG_LOC_START_X_MM={round(n*1000)}'
+            fragment['CONFIG_LOC_START_Y_MM']=f'CONFIG_LOC_START_Y_MM={round(e*1000)}'
+            fragment['CONFIG_LOC_START_YAW_CDEG']=f'CONFIG_LOC_START_YAW_CDEG={round(yd*100)}'
+            print(f'start box in the map: ({n:.3f}, {e:.3f}), {yd:.2f} deg')
+        elif args.loc_map and not args.loc_start and (ROOT/'maps'/f'{args.loc_map}_measured.json').exists():
+            import json
+            sb=json.loads((ROOT/'maps'/f'{args.loc_map}_measured.json').read_text())['start_box_in_map']
+            fragment['CONFIG_LOC_START_X_MM']=f'CONFIG_LOC_START_X_MM={round(sb["x"]*1000)}'
+            fragment['CONFIG_LOC_START_Y_MM']=f'CONFIG_LOC_START_Y_MM={round(sb["y"]*1000)}'
+            fragment['CONFIG_LOC_START_YAW_CDEG']=f'CONFIG_LOC_START_YAW_CDEG={round(sb["yaw_deg"]*100)}'
+            print(f'start box from maps/{args.loc_map}_measured.json: ({sb["x"]:.3f}, {sb["y"]:.3f}), {sb["yaw_deg"]:.2f} deg')
         if args.loc_start:
             import json, math
-            sb=json.loads((ROOT/'maps'/'room_measured.json').read_text())['start_box_in_map']
+            measured=ROOT/'maps'/f'{args.loc_map}_measured.json' if args.loc_map else None
+            if measured is None or not measured.exists(): measured=ROOT/'maps'/'room_measured.json'
+            sb=json.loads(measured.read_text())['start_box_in_map']
             yaw=math.radians(sb['yaw_deg']); fw,rt=args.loc_start
             x=sb['x']+math.cos(yaw)*fw-math.sin(yaw)*rt; y=sb['y']+math.sin(yaw)*fw+math.cos(yaw)*rt
             fragment['CONFIG_LOC_START_X_MM']=f'CONFIG_LOC_START_X_MM={round(x*1000)}'
             fragment['CONFIG_LOC_START_Y_MM']=f'CONFIG_LOC_START_Y_MM={round(y*1000)}'
             fragment['CONFIG_LOC_START_YAW_CDEG']=f'CONFIG_LOC_START_YAW_CDEG={round(sb["yaw_deg"]*100)}'
-            print(f'start box {fw:+.2f} m forward, {rt:+.2f} m right of run 11\'s: map ({x:.3f}, {y:.3f}), {sb["yaw_deg"]:.2f} deg')
+            print(f'start box {fw:+.2f} m forward, {rt:+.2f} m right of {measured.name}\'s: map ({x:.3f}, {y:.3f}), {sb["yaw_deg"]:.2f} deg')
         if args.loc_map:
             kind={'ndt':'ndt','icp':'icp','mcl':'field5','amcl':'field5'}[args.loc]
             blob=f'{args.loc_map}_{kind}.bin'

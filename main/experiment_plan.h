@@ -17,7 +17,8 @@ experiment_xy_t experiment_corner(unsigned corner, float length, float width);
  * takeoff; the last one is where the vehicle lands. mode is
  * EXPERIMENT_TAKEOFF_LAND (1), EXPERIMENT_RECTANGLE (2, takeoff at a corner)
  * EXPERIMENT_RECTANGLE_CENTRED (3, takeoff mid bottom edge), square laps
- * (4, centred) or corner laps (5, takeoff at the back-left corner). */
+ * (4, centred), corner laps (5, takeoff at the back-left corner) or go-to
+ * (6: one waypoint at length forward, width right, landing there). */
 unsigned experiment_waypoint_count(uint8_t mode);
 experiment_xy_t experiment_waypoint(uint8_t mode, unsigned index, float length, float width);
 /* Rotate a takeoff-frame offset (x forward, y right of the nose at takeoff)

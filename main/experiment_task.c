@@ -86,9 +86,11 @@ experiment_status_t experiment_status(void)
 bool experiment_submit(const experiment_request_t *r)
 {
 #if CONFIG_EXPERIMENT_MISSION_ENABLED && !CONFIG_BENCH_MODE
-    if (!r->id || (r->mode<1 || r->mode>5) ||
+    const bool go_to = r->mode==EXPERIMENT_GOTO_MODE;
+    if (!r->id || (r->mode<1 || r->mode>6) ||
         !isfinite(r->width)|| !isfinite(r->length)|| !isfinite(r->altitude)|| !isfinite(r->speed)||
-        r->width<0.2f || r->width>10 || r->length<0.2f || r->length>10 ||
+        (go_to ? (fabsf(r->width)>10 || fabsf(r->length)>10 || hypotf(r->width,r->length)<0.2f)
+               : (r->width<0.2f || r->width>10 || r->length<0.2f || r->length>10)) ||
         r->altitude<0.3f || r->altitude>2 || r->speed<0.05f || r->speed>0.5f ||
         r->laps>EXPERIMENT_SQUARE_LAPS_MAX) return false;
     experiment_status_t status=experiment_status();
@@ -263,8 +265,9 @@ void experiment_task(void *arg)
                 if (!stable) settled=0;
                 else if (!settled) settled=now;
                 set_settled_ms(settled ? now-settled : 0);
-                uint32_t hold=(EXPERIMENT_IS_LAPS(request.mode) && corner==0)
-                              ? EXPERIMENT_LOC_FIRST_HOVER_MS : 3000;
+                uint32_t hold=(EXPERIMENT_LONG_FIRST_HOVER(request.mode) && corner==0)
+                              ? EXPERIMENT_LOC_FIRST_HOVER_MS
+                              : (request.mode==EXPERIMENT_GOTO_MODE ? EXPERIMENT_GOTO_TARGET_HOVER_MS : 3000);
                 if (settled && now-settled>=hold) {
                     settled=0;
                     if (corner+1u>=experiment_waypoint_count(request.mode)) {

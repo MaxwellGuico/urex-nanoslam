@@ -1,0 +1,21 @@
+{
+  "source": "maps/viconroom_measured.json",
+  "points": 1272,
+  "frame": "PX4 NED of run 11 (x north, y east)",
+  "ndt": {
+    "file": "viconroom_ndt.bin",
+    "bytes": 9900
+  },
+  "icp": {
+    "file": "viconroom_icp.bin",
+    "bytes": 27056
+  },
+  "field": {
+    "file": "viconroom_field.bin",
+    "bytes": 11176
+  },
+  "field5": {
+    "file": "viconroom_field5.bin",
+    "bytes": 44161
+  }
+}

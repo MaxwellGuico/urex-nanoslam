@@ -23,7 +23,8 @@ from contextlib import ExitStack
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'common'))
 from protocol import TelemetryPacket, parse_telemetry, CommandPacket, build_command, CMD_LAND
-from experiment_protocol import decode_native, build_experiment, mission_waypoints, PHASES, HEAD_FIELDS, parse_head
+from experiment_protocol import (decode_native, build_experiment, mission_waypoints, PHASES, HEAD_FIELDS, parse_head,
+                                 map_to_start, read_loc_start)
 from run_naming import next_run_name, profile_label
 
 TELEM_FIELDS=['host_receive_ns','host_monotonic_ns','source_ip']+[f.name for f in fields(TelemetryPacket)]
@@ -65,7 +66,11 @@ def draw_plan(path: Path, waypoints, args) -> None:
                     arrowprops=dict(arrowstyle='->',color='#3b7dd8',lw=2))
     for k,(n,e) in enumerate(waypoints[1:-1],1):
         ax.plot(e,n,'o',color='#3b7dd8'); ax.annotate(f'{k}',(e,n),textcoords='offset points',xytext=(6,6))
-    ax.plot(0,0,'s',color='#2e9e5b',ms=10,label='takeoff / landing (0, 0)')
+    if args.mode=='goto':
+        ax.plot(0,0,'s',color='#2e9e5b',ms=10,label='takeoff (start box)')
+        ax.plot(east[-1],north[-1],'X',color='#c0392b',ms=11,label='target / landing')
+    else:
+        ax.plot(0,0,'s',color='#2e9e5b',ms=10,label='takeoff / landing (0, 0)')
     ax.annotate('nose / PX4 north',xy=(0,1.0),xytext=(0,.3),ha='center',
                 arrowprops=dict(arrowstyle='->',color='#888'),color='#666',fontsize=8)
     e_min,e_max,n_min,n_max=min(east),max(east),min(north),max(north)
@@ -81,7 +86,7 @@ LOC_RECEIVE=Path(__file__).resolve().parent/'localisation'/'loc_receive.py'
 
 def start_loc_receiver(args):
     """square-laps is the localisation test: collect its onboard log after landing."""
-    if args.mode!='square-laps' or not args.execute or args.no_loc_receive: return None
+    if args.mode not in ('square-laps','goto') or not args.execute or args.no_loc_receive: return None
     # --no-fetch: an old log still on the drone must not be taken for this flight's
     proc=subprocess.Popen([sys.executable,str(LOC_RECEIVE),'--once','--no-fetch'])
     time.sleep(.5)
@@ -118,8 +123,19 @@ def finish_loc_receiver(proc,args,source):
 
 def main(argv=None):
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--mode',choices=['manual','takeoff-land','rectangle','square-laps'],default='manual',
-                    help='square-laps: localisation test, the centred square (--width x --length) flown 4 times')
+    ap.add_argument('--mode',choices=['manual','takeoff-land','rectangle','square-laps','goto'],default='manual',
+                    help='square-laps: localisation test, the centred square (--width x --length) flown 4 times. '
+                         'goto: fly to one point (--target or --target-map), hover 5 s, land there')
+    ap.add_argument('--target',nargs=2,type=float,metavar=('FWD','RIGHT'),
+                    help='goto: target in metres forward / right of the start box (negative = back / left)')
+    ap.add_argument('--target-map',nargs=2,type=float,metavar=('NORTH','EAST'),
+                    help='goto: target in the localisation map frame (metres); converted with the start box '
+                         'pose from --start-map or --sdkconfig')
+    ap.add_argument('--start-map',nargs=3,type=float,metavar=('NORTH','EAST','YAW_DEG'),
+                    help='goto: start box pose in the map (yaw clockwise from map north), for --target-map')
+    ap.add_argument('--sdkconfig',type=Path,
+                    help='goto: the flashed --loc build\'s sdkconfig; its CONFIG_LOC_START_* is the start box pose '
+                         'for --target-map')
     ap.add_argument('--execute',action='store_true',help='Send the selected autonomous mission command')
     ap.add_argument('--profile',choices=['off','8x8_15','4x4_30','4x4_60'],default='8x8_15',help='Expected sensor profile (off for baseline flight); rejects mismatched firmware')
     ap.add_argument('--record-tof',action='store_true',help='Save every received native ToF frame')
@@ -144,7 +160,7 @@ def main(argv=None):
     ap.add_argument('--output',type=Path,help='New run directory; must not already exist')
     ap.add_argument('--laps',type=int,help='square-laps: laps of the square (1-10; default 4)')
     ap.add_argument('--no-loc-receive',action='store_true',
-                    help='square-laps: do not start laptop/localisation/loc_receive.py (start it yourself)')
+                    help='square-laps / goto: do not start laptop/localisation/loc_receive.py (start it yourself)')
     ap.add_argument('--loc-wait',type=float,default=60.,
                     help='square-laps: seconds to wait after the mission for the localisation log')
     args=ap.parse_args(argv)
@@ -153,6 +169,26 @@ def main(argv=None):
     if args.laps is not None and (args.mode!='square-laps' or not 1<=args.laps<=10):
         ap.error('--laps is 1-10 and only for --mode square-laps')
     laps=args.laps if args.laps is not None else 4
+    goto_args=(args.target,args.target_map,args.start_map,args.sdkconfig)
+    if args.mode!='goto' and any(a is not None for a in goto_args):
+        ap.error('--target, --target-map, --start-map and --sdkconfig are only for --mode goto')
+    if args.mode=='goto':
+        if (args.target is None)==(args.target_map is None):
+            ap.error('--mode goto needs exactly one of --target FWD RIGHT or --target-map NORTH EAST')
+        if args.target_map is not None:
+            if (args.start_map is None)==(args.sdkconfig is None):
+                ap.error('--target-map needs exactly one of --start-map or --sdkconfig')
+            try: start=tuple(args.start_map) if args.start_map else read_loc_start(args.sdkconfig)
+            except (OSError,ValueError) as exc: ap.error(str(exc))
+            fwd,right=map_to_start(*args.target_map,*start)
+            print(f'Target map (N {args.target_map[0]:+.3f}, E {args.target_map[1]:+.3f}) from start box '
+                  f'(N {start[0]:+.3f}, E {start[1]:+.3f}, {start[2]:+.2f} deg) = {fwd:+.3f} m forward, {right:+.3f} m right')
+        else:
+            if args.start_map is not None or args.sdkconfig is not None:
+                ap.error('--start-map / --sdkconfig only with --target-map')
+            fwd,right=args.target
+        # The firmware carries the go-to target in the length (forward) and width (right) fields
+        args.length,args.width=fwd,right
     if args.timeout is None:
         # square-laps: per lap the perimeter at the setpoint speed, 4 corner hovers and settling
         # mcl run 5 (3 x 5 m, 2 laps) took ~230 s, past the old 60 + laps*(perimeter/speed + 32) s
@@ -178,12 +214,16 @@ def main(argv=None):
                 laps=args.laps if args.mode=='square-laps' else None)
     except ValueError as exc: ap.error(str(exc))
     if args.mode!='manual' and not args.execute:
-        path=(f'width={args.width} m east-west, length={args.length} m north; takeoff at '
+        path=(f'target {args.length:+.2f} m forward, {args.width:+.2f} m right of the start box; '
+              if args.mode=='goto' else
+              f'width={args.width} m east-west, length={args.length} m north; takeoff at '
               f'{"the middle of the bottom edge" if args.start=="bottom-centre" else "the SW corner"}; '
               if args.mode=='rectangle' else
               f'square {args.length} m forward x {args.width} m {"right from its back-left corner" if args.start=="corner" else "wide from the middle of its back edge"}, {laps} laps; '
               if args.mode=='square-laps' else '')
-        sequence=('3 s stationary at each corner; return to takeoff (0,0), then LAND.'
+        sequence=('6 s first hover (localisation init), fly to the target, hold 5 s, then LAND there.'
+                  if args.mode=='goto' else
+                  '3 s stationary at each corner; return to takeoff (0,0), then LAND.'
                   if args.mode in ('rectangle','square-laps') else 'settle, hold 3 s, then LAND.')
         waypoints=mission_waypoints(mission_mode,args.width,args.length,laps)
         if len(waypoints)>1:

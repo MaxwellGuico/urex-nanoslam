@@ -109,3 +109,28 @@ ndt,ndt_run3_20261208_104000,on
 covariance, score, accept/sent, time per scan, latency, mission phase and corner.
 `scans.npz`: the raw scans. `summary.json`: accept %, time per scan (median and max),
 RAM (internal vs PSRAM), and the init result.
+
+## Go-to flights (map accuracy test, added 2026-12-17)
+
+Mission mode 6 flies to one point, hovers 5 s there and lands there. The first hover
+(6 s) is the localisation init, as in square-laps.
+
+```bash
+python3 scripts/prepare_experiment.py --stage rectangle --profile 8x8_15 --loc mcl --loc-map viconroom
+python3 scripts/prepare_experiment.py --stage rectangle --profile 8x8_15 --loc mcl --loc-map <slam_prefix> \
+        --loc-start-map <N> <E> <YAW_DEG> --name slam
+python3 laptop/run_experiment.py --mode goto --target-map <N> <E> \
+        --sdkconfig build-experiments/<build>/sdkconfig --drone-id 8            # preview; add --execute
+```
+
+- `--target FWD RIGHT` gives the target relative to the start box instead.
+- SLAM maps (`*_maps.json` source is a `.npz`) build with `CONFIG_TOF_RING_CAL` off, because
+  the laptop projects them with the nominal sensor angles. Measured maps keep it on.
+  `--ring-cal on|off` overrides.
+- A map outside the run 11 / room frame needs `--loc-start-map` (the mapping run's first
+  pose for a SLAM map); `maps/<prefix>_measured.json` maps take their start box from it.
+- PX4 on the patched v1.16.0 firmware: `qgc-params/urex-drone-loc-ev-on-v116.params`
+  (EV_CTRL 9, EVA_NOISE 0.32). `urex-drone-15dec2026.params` has EV_CTRL 8 (yaw only),
+  which ignores the localisation position.
+- `maps/viconroom_*` (accurate map) is built from `maps/viconroom_measured.json`; the
+  left-wall recess and any partition are not in it. Keep targets within ~2 m of a wall.

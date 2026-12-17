@@ -11,6 +11,14 @@
 #define EXPERIMENT_SQUARE_LAPS_MODE 4
 #define EXPERIMENT_CORNER_LAPS_MODE 5   /* mode 4's laps, taking off at the back-left corner */
 #define EXPERIMENT_IS_LAPS(mode) ((mode)==EXPERIMENT_SQUARE_LAPS_MODE || (mode)==EXPERIMENT_CORNER_LAPS_MODE)
+/* Go to one point and land there: length = metres forward, width = metres right
+ * of the start box (either may be negative). With localisation the frame is the
+ * map's start-box pose once EKF2 is in the map frame, else PX4's takeoff pose. */
+#define EXPERIMENT_GOTO_MODE 6
+/* Modes whose first hover is held for the localisation in-air init */
+#define EXPERIMENT_LONG_FIRST_HOVER(mode) (EXPERIMENT_IS_LAPS(mode) || (mode)==EXPERIMENT_GOTO_MODE)
+/* Go-to: hover held at the target before landing (time to read it on video) */
+#define EXPERIMENT_GOTO_TARGET_HOVER_MS 5000
 /* Phase is included in telemetry, and every phase transition is recorded by host. */
 typedef enum {
     EXP_IDLE, EXP_PRESTREAM, EXP_OFFBOARD, EXP_ARM, EXP_TAKEOFF,
@@ -22,7 +30,7 @@ typedef struct {
     uint32_t id; uint8_t phase, corner;
     uint32_t settled_ms;    /* EXP_DWELL: how long the hover has been stable (0 = not yet) */
 } experiment_status_t;
-/* Localisation test (mode 4): the first hover is held this long once stable,
+/* Localisation tests (modes 4-6): the first hover is held this long once stable,
  * so loc_task can stack settled scans for its in-air init (loc_init.h). */
 #define EXPERIMENT_LOC_FIRST_HOVER_MS 6000
 void experiment_init(void);

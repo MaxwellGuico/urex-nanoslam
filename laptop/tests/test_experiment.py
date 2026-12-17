@@ -314,3 +314,39 @@ def test_prepare_flight_builds_have_no_bench(tmp_path):
                    check=True,capture_output=True)
     lines=(tmp_path/'build-experiments/rectangle-8x8_15-head/sdkconfig').read_text().splitlines()
     assert '# CONFIG_HEAD_BENCH is not set' in lines
+
+
+def _loc_setup(tmp_path, maps):
+    """maps: {prefix: source} -> fake maps/<prefix>_maps.json and field5 blob."""
+    script=copy_prepare(tmp_path); write_secrets(tmp_path)
+    (tmp_path/'config/sdkconfig.mcl').write_text((ROOT/'config/sdkconfig.mcl').read_text())
+    (tmp_path/'maps').mkdir()
+    for prefix,source in maps.items():
+        (tmp_path/f'maps/{prefix}_maps.json').write_text(json.dumps({'source':source}))
+        (tmp_path/f'maps/{prefix}_field5.bin').write_bytes(b'x')
+    return script
+
+def test_prepare_loc_slam_map_needs_start_and_turns_ring_cal_off(tmp_path):
+    script=_loc_setup(tmp_path,{'vslam':'results/slam/run/slam_result.npz','run11':'results/mapping/r/slam_result.npz'})
+    base=[sys.executable,str(script),'--stage','rectangle','--profile','8x8_15','--loc','mcl']
+    r=subprocess.run(base+['--loc-map','vslam'],capture_output=True,text=True)
+    assert r.returncode!=0 and '--loc-start-map' in r.stderr
+    subprocess.run(base+['--loc-map','vslam','--loc-start-map','1.25','-0.5','91.5'],check=True,capture_output=True)
+    lines=(tmp_path/'build-experiments/rectangle-8x8_15-loc-mcl-vslam-startmap/sdkconfig').read_text().splitlines()
+    assert 'CONFIG_LOC_START_X_MM=1250' in lines and 'CONFIG_LOC_START_Y_MM=-500' in lines
+    assert 'CONFIG_LOC_START_YAW_CDEG=9150' in lines and 'CONFIG_LOC_MAP_FILE="vslam_field5.bin"' in lines
+    assert '# CONFIG_TOF_RING_CAL is not set' in lines
+    # run 11 (the default map) is a SLAM map too; --ring-cal on overrides
+    subprocess.run(base+['--ring-cal','on','--name','cal'],check=True,capture_output=True)
+    lines=(tmp_path/'build-experiments/rectangle-8x8_15-loc-mcl-cal/sdkconfig').read_text().splitlines()
+    assert 'CONFIG_TOF_RING_CAL=y' in lines
+
+def test_prepare_loc_measured_map_keeps_ring_cal_and_reads_start(tmp_path):
+    script=_loc_setup(tmp_path,{'viconroom':'maps/viconroom_measured.json'})
+    (tmp_path/'maps/viconroom_measured.json').write_text(json.dumps(
+        {'start_box_in_map':{'x':0.0,'y':0.0,'yaw_deg':0.0}}))
+    subprocess.run([sys.executable,str(script),'--stage','rectangle','--profile','8x8_15','--loc','mcl','--loc-map','viconroom',
+                    '--loc-start','0.5','0'],check=True,capture_output=True)
+    lines=(tmp_path/'build-experiments/rectangle-8x8_15-loc-mcl-viconroom-start/sdkconfig').read_text().splitlines()
+    assert 'CONFIG_LOC_START_X_MM=500' in lines and 'CONFIG_LOC_START_Y_MM=0' in lines
+    assert not any(l.startswith('CONFIG_TOF_RING_CAL') or l=='# CONFIG_TOF_RING_CAL is not set' for l in lines)

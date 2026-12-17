@@ -345,7 +345,7 @@ def report(drones, out: Path) -> str:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--port', type=int, default=5009)
+    ap.add_argument('--port', type=int, default=5010)  # CONFIG_TEAMMERGE_REPORT_PORT; 5009 is loc_receive.py
     ap.add_argument('--out', type=Path, help='default: results/team/<time>')
     ap.add_argument('--replay', type=Path, help='packets.bin of an earlier recording')
     args = ap.parse_args()

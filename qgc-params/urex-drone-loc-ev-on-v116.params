@@ -1,0 +1,23 @@
+# Changes for FUSED localisation flights (--loc builds) on the patched PX4 v1.16.0
+# (micoair_h743-v2_v1.16.0-urex-20261215b.px4, px4-firmware/px4-v1.16.0-urex.patch).
+# Load in QGC: Parameters > Tools > Load from file (only these are changed). Reboot PX4.
+#
+# EKF2_EV_CTRL 9 = horizontal position (bit 0) + yaw (bit 3). urex-drone-15dec2026.params
+#   sets 8 (yaw only, for wall-heading builds): with 8 PX4 ignores the localisation position.
+#   EV-off check flights: EKF2_EV_CTRL 0.
+# EKF2_EVA_NOISE 0.32: the 15 Dec patch makes EKF2 square this value (it is a standard
+#   deviation). Unpatched PX4 used it as a variance, so the 0.1 flown on 8 Dec meant a yaw
+#   floor of sqrt(0.1) = 0.32 rad (18 deg). 0.32 reproduces the 8 Dec tuning; 0.05 (the
+#   wall-heading value) would trust MCL's yaw about 40x more, and on 8 Dec EKF2 already
+#   copied MCL noise when the stream was over-trusted. Lower it only after fused flights
+#   look good.
+# EKF2_EVP_NOISE 0.1: position floor, not affected by the patch (8 Dec value).
+# EKF2_EV_DELAY 0: see docs/localisation-runbook.md (set to latency_ms_median if
+#   vehicle_visual_odometry shows no time sync).
+#
+# Vehicle-Id Component-Id Name Value Type
+1	1	EKF2_EV_CTRL	9	6
+1	1	EKF2_EVA_NOISE	0.32	9
+1	1	EKF2_EVP_NOISE	0.1	9
+1	1	EKF2_EV_DELAY	0	9
+1	1	EKF2_EV_NOISE_MD	0	6

@@ -2,6 +2,7 @@
 This verifies control sequencing and timing, not aircraft dynamics or hardware.
 """
 from pathlib import Path
+import math
 import subprocess
 import pytest
 ROOT=Path(__file__).resolve().parents[2]
@@ -56,6 +57,7 @@ static jmp_buf finished;
 static drone_state_t d;
 static experiment_request_t request;
 static int force_count;
+static unsigned longest_dwell;
 static int delivered, scenario, land_count, arm_count, mode_count, land_ticks;
 static int64_t now_us=1000000;
 static unsigned last_phase=255,last_corner=255,dwell_began,dwell_count;
@@ -75,6 +77,7 @@ void vTaskDelay(unsigned ms) {
  experiment_status_t status=experiment_status();
  if(last_phase==EXP_DWELL && (status.phase!=last_phase || status.corner!=last_corner)) {
     assert((unsigned)(now_us/1000)-dwell_began>=3000); ++dwell_count;
+    if((unsigned)(now_us/1000)-dwell_began>longest_dwell) longest_dwell=(unsigned)(now_us/1000)-dwell_began;
  }
  if(status.phase==EXP_DWELL && last_phase!=EXP_DWELL) dwell_began=now_us/1000;
  last_phase=status.phase; last_corner=status.corner;
@@ -147,7 +150,8 @@ int main(int argc,char **argv) {
  d=(drone_state_t){.x=10,.y=-3,.z=2,.heading=.4,.last_pos_ms=1000,.last_att_ms=1000,.last_hb_ms=1000};
  if(scenario==8) d.x=NAN;
  experiment_init();
- request=(experiment_request_t){.id=22,.mode=(scenario==1||scenario==10||scenario==13)?1:(scenario==11?3:2),.width=2,.length=3,.altitude=.5,.speed=.3};
+ request=(experiment_request_t){.id=22,.mode=(scenario==1||scenario==10||scenario==13)?1:(scenario==11?3:(scenario==14?6:2)),
+                                 .width=scenario==14?-2:2,.length=3,.altitude=.5,.speed=.3};
  assert(experiment_submit(&request));
  if(!setjmp(finished)) experiment_task(NULL);
  experiment_status_t status=experiment_status();
@@ -174,6 +178,12 @@ int main(int argc,char **argv) {
    assert(status.phase==EXP_PILOT_TAKEOVER && land_count==1 && d.armed);
  } else if(scenario==5) {
    assert(status.phase==EXP_ABORT && arm_count==0);
+ } else if(scenario==14) {
+   /* go-to: 3 m forward, 2 m left of the takeoff nose (heading .4 rad), landed there */
+   float c=cosf(.4f),s=sinf(.4f);
+   assert(status.phase==EXP_DONE && land_count>0 && dwell_count==2 && longest_dwell>=5000);
+   assert(fabsf(d.x-(10+3*c+2*s))<.001f && fabsf(d.y-(-3+3*s-2*c))<.001f);
+   assert(fabsf(max_x-13)<.001f && fabsf(min_y+5)<.001f);
  } else if(scenario==13) {
    assert(status.phase==EXP_DONE && force_count>=1 && !d.armed && fabsf(d.z-2.0f)<1e-3f);
  }
@@ -192,7 +202,7 @@ int main(int argc,char **argv) {
         f'-DCONFIG_EXPERIMENT_YAW_TO_TRAVEL={int(yaw_to_travel)}','-DCONFIG_EXPERIMENT_YAW_RATE_DPS=30',
         '-I',str(tmp_path),'-I',str(ROOT/'main'),str(mission),str(simulator),
         str(ROOT/'main/experiment_plan.c'),'-lm','-o',str(binary)],check=True)
-    for scenario in range(14):
+    for scenario in range(15):
         subprocess.run([str(binary),str(scenario)],check=True)
 
 
@@ -298,3 +308,59 @@ int main(void) {
     assert [tuple(map(float, p)) for p in mission_waypoints('corner-laps', 3, 5, 2)] == fw
     assert MODE_CODES['corner-laps'] == 5
     assert build_experiment(1, 'corner-laps', 3, 5, .5, .3, laps=2)[2] == 5
+
+
+def test_goto_waypoints(tmp_path):
+    """Mode 6: takeoff, one target (length forward, width right, negatives allowed),
+    landing at the target; firmware and laptop preview agree."""
+    from experiment_protocol import mission_waypoints, MODE_CODES, build_experiment
+    harness = tmp_path / 'h.c'
+    harness.write_text(r'''
+#include <stdio.h>
+#include "experiment_plan.h"
+int main(void) {
+    unsigned n = experiment_waypoint_count(6);
+    printf("%u\n", n);
+    for (unsigned i = 0; i < n; i++) {
+        experiment_xy_t p = experiment_waypoint(6, i, -1.5f, 2.25f);
+        printf("%.3f %.3f\n", p.x, p.y);
+    }
+    float yaw = 0;
+    int ok = experiment_leg_yaw(6, 1, -1.5f, 2.25f, &yaw);
+    printf("%d %.4f\n", ok, yaw);
+    return 0;
+}
+''')
+    exe = tmp_path / 'h'
+    subprocess.run(['cc', '-I', str(ROOT / 'main'), str(harness), str(ROOT / 'main/experiment_plan.c'),
+                    '-lm', '-o', str(exe)], check=True)
+    lines = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split('\n')
+    n = int(lines[0])
+    fw = [tuple(map(float, l.split())) for l in lines[1:1 + n]]
+    assert n == 2 and fw == [(0, 0), (-1.5, 2.25)]
+    ok, yaw = lines[1 + n].split()
+    assert ok == '1' and abs(float(yaw) - math.atan2(2.25, -1.5)) < 1e-3
+    assert MODE_CODES['goto'] == 6
+    assert [tuple(map(float, p)) for p in mission_waypoints('goto', 2.25, -1.5)] == fw
+    assert build_experiment(1, 'goto', 2.25, -1.5)[2] == 6
+    for width, length in ((0.1, 0.1), (0, 10.5), (-11, 0)):
+        with pytest.raises(ValueError):
+            build_experiment(1, 'goto', width, length)
+
+
+def test_map_to_start_round_trip(tmp_path):
+    """--target-map: map point -> (forward, right) of the start box, and back."""
+    from experiment_protocol import map_to_start, read_loc_start
+    sn, se, syaw = -0.058, -0.249, 33.0
+    fwd, right = map_to_start(2.0, 1.5, sn, se, syaw)
+    y = math.radians(syaw)
+    assert abs(sn + fwd * math.cos(y) - right * math.sin(y) - 2.0) < 1e-9
+    assert abs(se + fwd * math.sin(y) + right * math.cos(y) - 1.5) < 1e-9
+    assert map_to_start(0, 0, 0, 0, 90) == pytest.approx((0, 0))
+    assert map_to_start(0, 1, 0, 0, 90) == pytest.approx((1, 0))   # east is forward when facing east
+    cfg = tmp_path / 'sdkconfig'
+    cfg.write_text('CONFIG_LOC_START_X_MM=-58\nCONFIG_LOC_START_Y_MM=-249\nCONFIG_LOC_START_YAW_CDEG=386\n')
+    assert read_loc_start(cfg) == pytest.approx((-0.058, -0.249, 3.86))
+    cfg.write_text('CONFIG_DRONE_ID=8\n')
+    with pytest.raises(ValueError):
+        read_loc_start(cfg)
