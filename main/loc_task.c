@@ -464,6 +464,10 @@ void loc_task(void *arg) {
                             info.samples[i].yawspeed, info.samples[i].t_us);
         const scan_source_sample_t *last = &info.samples[SCAN_NUM_FRAMES - 1];
         loc_pose_t odom = s_odom.pose;
+        /* Independent odometry for the gate's check (loc_gate.h); none until PX4 streams flow */
+        flow_odom_t fo = mavlink_get_flow_odom();
+        loc_indep_t indep = { fo.pose, fo.path_m };
+        const loc_indep_t *indep_p = fo.samples > 0 ? &indep : NULL;
         if (need_arm_odom) { odom_at_arm = odom; need_arm_odom = false; }   /* first scan after arming */
         int n = body_points(&scan, &info, body);
         loc_pose_t delta = have_ref ? loc_odom_delta(prev_ref_odom, odom) : (loc_pose_t){0};
@@ -513,7 +517,17 @@ void loc_task(void *arg) {
             loc_pose_t guess = loc_gate_guess(&s_gate, odom);
             rec.guess[0] = guess.x; rec.guess[1] = guess.y; rec.guess[2] = guess.yaw;
             loc_localise(body, n, guess, delta, &r);
-            send = loc_gate_update(&s_gate, &s_gate_cfg, odom, &r, last->t_us);
+            uint32_t refused_before = s_gate.inconsistent;
+            send = loc_gate_update(&s_gate, &s_gate_cfg, odom, indep_p, &r, last->t_us);
+            if (s_gate.inconsistent != refused_before)
+                ESP_LOGW(TAG, "fix refused by the flow check: correction %.2f m / %+.1f deg after %.1f m of flow "
+                         "(%lu refused)", (double)hypotf(s_gate.last_corr.x, s_gate.last_corr.y),
+                         (double)(s_gate.last_corr.yaw * 180.0f / LOC_PI),
+                         (double)(indep.path_m - s_gate.ind_path0), (unsigned long)s_gate.inconsistent);
+            if (!indep_p) {
+                static bool said;
+                if (!said) { ESP_LOGW(TAG, "no OPTICAL_FLOW_RAD from PX4: fixes are not checked against flow"); said = true; }
+            }
             if ((LOC_METHOD == LOC_METHOD_MCL || LOC_METHOD == LOC_METHOD_AMCL) && loc_gate_should_reseed(&s_gate)) {
                 loc_reset(guess, LOC_GATE_RESEED_XY_M, LOC_GATE_RESEED_YAW_RAD, (uint32_t)esp_timer_get_time() | 1u);
                 rec.flags |= LOC_REC_RESEED;

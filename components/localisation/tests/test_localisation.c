@@ -12,6 +12,7 @@
 #include "map_loader.h"
 #include "localise.h"
 #include "loc_gate.h"
+#include "flow_odom.h"
 #include "loc_odom.h"
 #include "ev_sender.h"
 #include "wall_heading.h"
@@ -284,7 +285,7 @@ static void test_gate_accepts_and_aligns(void) {
     loc_pose_t guess = loc_gate_guess(&g, odom);
     CHECK(fabsf(guess.x - 1.5f) < 1e-6f && fabsf(guess.y - 2.0f) < 1e-6f);
     loc_result_t r = good_result((loc_pose_t){1.6f, 2.05f, 0.02f});
-    CHECK(loc_gate_update(&g, &c, odom, &r, 100000));
+    CHECK(loc_gate_update(&g, &c, odom, NULL, &r, 100000));
     CHECK(r.accept && g.sending);
     /* next guess follows the corrected alignment */
     guess = loc_gate_guess(&g, odom);
@@ -295,30 +296,107 @@ static void test_gate_rejects_jump(void) {
     loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
     loc_gate_init(&g, ZERO, 0, true);
     loc_result_t r = good_result((loc_pose_t){0.35f, 0.0f, 0.0f});     /* 0.35 m > 0.3 m */
-    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 100000));
+    CHECK(!loc_gate_update(&g, &c, ZERO, NULL, &r, 100000));
     CHECK(!r.accept);
     r = good_result((loc_pose_t){0.0f, 0.0f, DEG2RAD(11)});           /* 11 deg > 10 deg */
-    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 200000));
+    CHECK(!loc_gate_update(&g, &c, ZERO, NULL, &r, 200000));
     r = good_result((loc_pose_t){0.0f, 0.0f, DEG2RAD(-179)});         /* across +-pi from 179 deg */
     loc_gate_init(&g, (loc_pose_t){0, 0, DEG2RAD(179)}, 0, true);
-    CHECK(loc_gate_update(&g, &c, ZERO, &r, 300000));                 /* only 2 deg */
+    CHECK(loc_gate_update(&g, &c, ZERO, NULL, &r, 300000));                 /* only 2 deg */
     /* the matcher's own rejection is never overridden */
     r = good_result(ZERO); r.accept = false; r.status = LOC_ST_LOW_OVERLAP;
-    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 400000));
+    CHECK(!loc_gate_update(&g, &c, ZERO, NULL, &r, 400000));
+}
+
+/* 18 Dec run 26: MCL stuck along a wall. EKF2's odometry follows the accepted
+ * fixes (it fuses them), so only an independent odometry can see the drag. */
+static void test_gate_indep_stops_stuck_drag(void) {
+    for (int with_check = 0; with_check <= 1; ++with_check) {
+        loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
+        loc_gate_init(&g, ZERO, 0, true);
+        float ekf_y = 0.0f;            /* EKF2: moves 0.1 m per scan but is pulled back by every accepted fix */
+        float applied_worst = 0.0f;
+        for (int i = 1; i <= 60; ++i) {
+            loc_indep_t ind = { {0.0f, 0.1f * i, 0.0f}, 0.1f * i };   /* flow: the truth */
+            ekf_y += 0.1f;
+            loc_pose_t odom = {0.0f, ekf_y, 0.0f};
+            loc_pose_t guess = loc_gate_guess(&g, odom);
+            loc_result_t r = good_result((loc_pose_t){0.0f, guess.y - 0.08f, 0.0f});   /* stuck: 8 cm short */
+            bool sent = loc_gate_update(&g, &c, odom, with_check ? &ind : NULL, &r, (uint64_t)i * 100000);
+            if (sent) ekf_y -= 0.08f;     /* EKF2 fuses it */
+            float drag = 0.1f * i - ekf_y;
+            if (drag > applied_worst) applied_worst = drag;
+        }
+        if (with_check) { CHECK(g.inconsistent > 0); CHECK(applied_worst < 1.3f); }
+        else            { CHECK(applied_worst > 4.0f); }           /* the 18 Dec gate: 60 x 8 cm */
+    }
+}
+
+/* a real 10 % flow scale error and gyro drift are still corrected */
+static void test_gate_indep_allows_real_drift(void) {
+    loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
+    loc_gate_init(&g, ZERO, 0, true);
+    for (int i = 1; i <= 100; ++i) {                          /* 10 s, 6 m */
+        loc_indep_t ind = { {0.06f * i, 0.0f, 0.0f}, 0.06f * i };
+        loc_pose_t truth = {0.066f * i, 0.0f, DEG2RAD(0.01f * i)};      /* +10 %, 0.1 deg/s */
+        loc_result_t r = good_result(truth);
+        CHECK(loc_gate_update(&g, &c, ind.pose, &ind, &r, (uint64_t)i * 100000));
+    }
+    CHECK(g.inconsistent == 0);
+}
+
+/* 18 Dec run 29: heading fixes creeping -0.6 deg per scan turned the drone */
+static void test_gate_indep_heading(void) {
+    loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
+    loc_gate_init(&g, ZERO, 0, true);
+    loc_indep_t ind = { ZERO, 0.0f };
+    int refused_at = -1;
+    float ekf_yaw = 0.0f;
+    for (int i = 1; i <= 200 && refused_at < 0; ++i) {
+        loc_pose_t odom = {0, 0, ekf_yaw};
+        loc_pose_t guess = loc_gate_guess(&g, odom);
+        loc_result_t r = good_result((loc_pose_t){0, 0, loc_wrap(guess.yaw - DEG2RAD(0.6f))});
+        if (loc_gate_update(&g, &c, odom, &ind, &r, (uint64_t)i * 100000)) ekf_yaw = loc_wrap(ekf_yaw - DEG2RAD(0.6f));
+        if (!r.accept) refused_at = i;
+    }
+    CHECK(refused_at > 0 && refused_at < 15);              /* 5 deg + 0.2 deg/s: ~1 s */
+}
+
+static void test_flow_odom(void) {
+    flow_odom_t f; flow_odom_init(&f);
+    /* 1 s forward at 0.5 m/s, 0.5 m up: integrated_y = 1 rad/s x 0.05 s per sample */
+    for (int i = 0; i < 20; ++i) CHECK(flow_odom_flow(&f, 50000, 0.0f, 0.05f, 0.0f, 0.0f, 0.5f, 200));
+    CHECK(fabsf(f.pose.x - 0.5f) < 1e-4f && fabsf(f.pose.y) < 1e-6f && fabsf(f.path_m - 0.5f) < 1e-4f);
+    /* turn to 90 deg (east) over 1 s at 100 Hz, then 1 s "forward" goes east */
+    for (int i = 0; i <= 100; ++i) flow_odom_yaw_rate(&f, 3.14159265f / 2.0f, 1000u + 10u * (uint32_t)i);
+    CHECK(fabsf(f.pose.yaw - 3.14159265f / 2.0f) < 0.02f);
+    for (int i = 0; i < 20; ++i) flow_odom_flow(&f, 50000, 0.0f, 0.05f, 0.0f, 0.0f, 0.5f, 200);
+    CHECK(fabsf(f.pose.x - 0.5f) < 0.02f && fabsf(f.pose.y - 0.5f) < 0.02f);
+    /* rightward flow: -integrated_x; gyro-only motion (rotation) cancels */
+    flow_odom_t h; flow_odom_init(&h);
+    flow_odom_flow(&h, 100000, -0.1f, 0.0f, 0.0f, 0.0f, 1.0f, 200);
+    CHECK(fabsf(h.pose.y - 0.1f) < 1e-5f);
+    flow_odom_flow(&h, 100000, 0.05f, 0.05f, 0.05f, 0.05f, 1.0f, 200);
+    CHECK(fabsf(h.pose.y - 0.1f) < 1e-5f && fabsf(h.pose.x) < 1e-5f);
+    /* on the ground, bad quality, gaps */
+    CHECK(flow_odom_flow(&h, 50000, 0.5f, 0.5f, 0, 0, 0.02f, 200) && fabsf(h.pose.x) < 1e-5f);
+    CHECK(!flow_odom_flow(&h, 50000, 0.01f, 0.01f, 0, 0, 0.5f, 0));
+    CHECK(!flow_odom_flow(&h, 900000, 0.01f, 0.01f, 0, 0, 0.5f, 200));
+    CHECK(!flow_odom_flow(&h, 50000, 0.01f, 0.01f, 0, 0, -1.0f, 200));     /* PX4: distance unknown */
 }
 
 static void test_gate_stops_after_2s(void) {
     loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
     loc_gate_init(&g, ZERO, 0, true);
     loc_result_t r = good_result(ZERO);
-    CHECK(loc_gate_update(&g, &c, ZERO, &r, 0));
+    CHECK(loc_gate_update(&g, &c, ZERO, NULL, &r, 0));
     for (uint64_t t = 400000; t <= 2000000; t += 400000) {
         r = good_result(ZERO); r.accept = false;
-        loc_gate_update(&g, &c, ZERO, &r, t);
+        loc_gate_update(&g, &c, ZERO, NULL, &r, t);
         CHECK(g.sending);                     /* not yet 2 s */
     }
     r = good_result(ZERO); r.accept = false;
-    loc_gate_update(&g, &c, ZERO, &r, 2400000);
+    loc_gate_update(&g, &c, ZERO, NULL, &r, 2400000);
     CHECK(!g.sending);
 }
 
@@ -326,14 +404,14 @@ static void test_gate_resumes(void) {
     loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
     loc_gate_init(&g, ZERO, 0, true);
     loc_result_t r = good_result(ZERO); r.accept = false;
-    loc_gate_update(&g, &c, ZERO, &r, 3000000);
+    loc_gate_update(&g, &c, ZERO, NULL, &r, 3000000);
     CHECK(!g.sending);
     /* the first good match after a loss re-aligns but is not sent; the second is */
     r = good_result((loc_pose_t){0.1f, 0, 0});
-    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 3400000));
+    CHECK(!loc_gate_update(&g, &c, ZERO, NULL, &r, 3400000));
     CHECK(r.accept);                          /* logged as accepted, just not sent */
     r = good_result((loc_pose_t){0.1f, 0, 0});
-    CHECK(loc_gate_update(&g, &c, ZERO, &r, 3800000));
+    CHECK(loc_gate_update(&g, &c, ZERO, NULL, &r, 3800000));
     CHECK(g.sending);
 }
 
@@ -342,12 +420,12 @@ static void test_gate_needs_resume_after_silent_gap(void) {
     loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
     loc_gate_init(&g, ZERO, 0, true);
     loc_result_t r = good_result(ZERO);
-    CHECK(loc_gate_update(&g, &c, ZERO, &r, 0));
+    CHECK(loc_gate_update(&g, &c, ZERO, NULL, &r, 0));
     r = good_result((loc_pose_t){0.1f, 0, 0});
-    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 3000000));
+    CHECK(!loc_gate_update(&g, &c, ZERO, NULL, &r, 3000000));
     CHECK(r.accept && !g.sending);
     r = good_result((loc_pose_t){0.1f, 0, 0});
-    CHECK(loc_gate_update(&g, &c, ZERO, &r, 3400000));
+    CHECK(loc_gate_update(&g, &c, ZERO, NULL, &r, 3400000));
 }
 
 static void test_gate_untrusted_start_needs_two(void) {
@@ -355,9 +433,9 @@ static void test_gate_untrusted_start_needs_two(void) {
     loc_gate_t g; loc_gate_cfg_t c = loc_gate_default();
     loc_gate_init(&g, ZERO, 0, false);
     loc_result_t r = good_result(ZERO);
-    CHECK(!loc_gate_update(&g, &c, ZERO, &r, 400000));
+    CHECK(!loc_gate_update(&g, &c, ZERO, NULL, &r, 400000));
     r = good_result(ZERO);
-    CHECK(loc_gate_update(&g, &c, ZERO, &r, 800000));
+    CHECK(loc_gate_update(&g, &c, ZERO, NULL, &r, 800000));
 }
 
 static void test_gate_never_sends_before_first_match(void) {
@@ -377,13 +455,13 @@ static void test_gate_holds_yaw(void) {
     for (int k = 1; k <= 10; k++) {
         loc_pose_t guess = loc_gate_guess(&g, odom);
         loc_result_t r = { .pose = { guess.x + 0.01f, guess.y, guess.yaw + DEG2RAD(3) }, .accept = true };
-        loc_gate_update(&g, &c, odom, &r, (uint64_t)k * 400000);
+        loc_gate_update(&g, &c, odom, NULL, &r, (uint64_t)k * 400000);
         CHECK(r.accept && fabsf(r.pose.yaw) < 1e-6f);
     }
     CHECK(fabsf(g.map_T_odom.yaw) < 1e-6f && fabsf(g.map_T_odom.x - 0.10f) < 1e-4f);
     /* 8 deg off: rejected */
     loc_result_t bad = { .pose = { 0.1f, 0, DEG2RAD(8) }, .accept = true };
-    loc_gate_update(&g, &c, odom, &bad, 5000000);
+    loc_gate_update(&g, &c, odom, NULL, &bad, 5000000);
     CHECK(!bad.accept);
 }
 
@@ -694,6 +772,10 @@ int main(void) {
     RUN(test_amcl_particle_count_shrinks);
     RUN(test_gate_accepts_and_aligns);
     RUN(test_gate_rejects_jump);
+    RUN(test_gate_indep_stops_stuck_drag);
+    RUN(test_gate_indep_allows_real_drift);
+    RUN(test_gate_indep_heading);
+    RUN(test_flow_odom);
     RUN(test_gate_stops_after_2s);
     RUN(test_gate_resumes);
     RUN(test_gate_needs_resume_after_silent_gap);

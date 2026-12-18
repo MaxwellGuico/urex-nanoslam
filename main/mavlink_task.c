@@ -129,6 +129,7 @@ typedef struct {
 static setpoint_t    s_sp;
 static drone_state_t s_state;
 static px4_params_t s_params;     // PX4 parameter readback (s_state_mutex)
+static flow_odom_t s_flow_odom;   // independent dead reckoning (s_state_mutex)
 static uint32_t      s_sp_update_ms;   // timestamp of last setpoint update
 
 static SemaphoreHandle_t s_sp_mutex;
@@ -305,6 +306,14 @@ px4_params_t mavlink_get_px4_params(void)
     return out;
 }
 
+flow_odom_t mavlink_get_flow_odom(void)
+{
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    flow_odom_t out = s_flow_odom;
+    xSemaphoreGive(s_state_mutex);
+    return out;
+}
+
 static void request_pose_streams(void)
 {
     request_message_interval(MAVLINK_MSG_ID_LOCAL_POSITION_NED,
@@ -314,6 +323,7 @@ static void request_pose_streams(void)
     request_message_interval(MAVLINK_MSG_ID_ATTITUDE_QUATERNION,
                              POSE_STREAM_INTERVAL_US);
     request_message_interval(MAVLINK_MSG_ID_SYS_STATUS, 1000000);   /* battery, 1 Hz */
+    request_message_interval(MAVLINK_MSG_ID_OPTICAL_FLOW_RAD, 20000);   /* flow odometry, 50 Hz max */
     ESP_LOGI(TAG, "Requested PX4 position + attitude at %d Hz",
              CONFIG_PX4_POSE_RATE_HZ);
 }
@@ -604,6 +614,7 @@ static void parse_incoming(void)
                     }
                 }
             }
+            flow_odom_yaw_rate(&s_flow_odom, att.yawspeed, att.time_boot_ms);
             s_heading_boot_ms   = att.time_boot_ms;
             s_state.heading     = heading;
             s_state.roll        = att.roll;
@@ -678,6 +689,16 @@ static void parse_incoming(void)
             break;
         }
 
+        case MAVLINK_MSG_ID_OPTICAL_FLOW_RAD: {
+            mavlink_optical_flow_rad_t of;
+            mavlink_msg_optical_flow_rad_decode(&msg, &of);
+            xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+            flow_odom_flow(&s_flow_odom, of.integration_time_us, of.integrated_x, of.integrated_y,
+                           of.integrated_xgyro, of.integrated_ygyro, of.distance, of.quality);
+            xSemaphoreGive(s_state_mutex);
+            break;
+        }
+
         case MAVLINK_MSG_ID_PARAM_VALUE: {
             mavlink_param_value_t pv;
             mavlink_msg_param_value_decode(&msg, &pv);
@@ -713,6 +734,7 @@ void mavlink_task_init(void)
     memset(&s_sp,    0, sizeof(s_sp));
     memset(&s_state, 0, sizeof(s_state));
     memset(&s_params, 0, sizeof(s_params));
+    flow_odom_init(&s_flow_odom);
     clock_sync_reset(&s_clock);
     s_timesync_sent_us=0;
     s_pos_rx_count = 0;

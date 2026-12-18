@@ -7,7 +7,17 @@
  * stops sending (EKF2 falls back to flow), whether those were rejected scans
  * or no scans at all; it resumes after resume_after consecutive good matches.
  *
- * With hold_yaw the map<-odom heading never moves after init (see the cfg). */
+ * With hold_yaw the map<-odom heading never moves after init (see the cfg).
+ *
+ * Independent-odometry check (2026-12-18). Each match may move the guess at most
+ * max_jump, but on 18 Dec (SLAM map, T2) MCL/AMCL got "stuck" along a wall and
+ * dozens of small accepted fixes dragged EKF2 ~3 m back (the drone flew 6 m
+ * instead of 3); heading fixes 8-11 deg off turned it 16 deg. The odometry above
+ * is EKF2's, which already holds those fixes, so it cannot catch this. With an
+ * independent odometry (flow_odom.h: flow sensor + yaw rate, untouched by vision)
+ * the gate also refuses a match whose total correction since the first update
+ * exceeds what that odometry can drift: drift_xy_m + drift_xy_per_m x its path,
+ * and drift_yaw_rad + drift_yaw_rad_per_s x time. 0 disables either part. */
 #include "localise.h"
 
 typedef struct {
@@ -19,7 +29,19 @@ typedef struct {
                              * compass-off and its gyro heading drifts (~0.1 deg/s). */
     uint64_t lost_after_us; /* 2 s */
     uint8_t resume_after;   /* 2 */
+    /* Independent-odometry check. Flow scale is tuned to ~5 % (17 Dec) and the
+     * yaw rate drifts ~0.1 deg/s: these leave a margin of about 2-3x. */
+    float drift_xy_m;           /* 0.3 */
+    float drift_xy_per_m;       /* 0.15 */
+    float drift_yaw_rad;        /* 5 deg */
+    float drift_yaw_rad_per_s;  /* 0.2 deg/s */
 } loc_gate_cfg_t;
+
+/* Independent odometry sample (flow_odom.h), at the scan's time */
+typedef struct {
+    loc_pose_t pose;
+    float path_m;
+} loc_indep_t;
 
 typedef struct {
     loc_pose_t map_T_odom;
@@ -29,6 +51,13 @@ typedef struct {
     uint8_t need;           /* good matches in a row needed before sending (re)starts */
     bool sending;
     uint32_t accepted, rejected, sent;
+    /* Independent-odometry check */
+    bool anchored;          /* map_T_ind0 set (first update with an independent odometry) */
+    loc_pose_t map_T_ind0;  /* map <- independent odometry, at the anchor */
+    float ind_path0;
+    uint64_t anchor_us;
+    uint32_t inconsistent;  /* matches refused by the check */
+    loc_pose_t last_corr;   /* correction the last checked match would have meant */
 } loc_gate_t;
 
 loc_gate_cfg_t loc_gate_default(void);
@@ -49,4 +78,7 @@ static inline bool loc_gate_should_reseed(const loc_gate_t *g) {
 }
 #define LOC_GATE_RESEED_XY_M   0.15f
 #define LOC_GATE_RESEED_YAW_RAD 0.0524f   /* 3 deg: heading is held from odometry */
-bool loc_gate_update(loc_gate_t *g, const loc_gate_cfg_t *c, loc_pose_t odom, loc_result_t *r, uint64_t now_us);
+/* indep: the independent odometry at this scan, or NULL (no check, the gate as
+ * before 18 Dec). */
+bool loc_gate_update(loc_gate_t *g, const loc_gate_cfg_t *c, loc_pose_t odom, const loc_indep_t *indep,
+                     loc_result_t *r, uint64_t now_us);

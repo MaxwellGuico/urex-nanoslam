@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include "clock_sync.h"
 #include "px4_params.h"
+#include "flow_odom.h"
 
 // ---------------------------------------------------------------------------
 // Configuration — adjust to your hardware
@@ -146,6 +147,10 @@ void mavlink_force_disarm(void);
 // ---------------------------------------------------------------------------
 void mavlink_request_px4_params(void);       // ask PX4 for them now (thread-safe)
 px4_params_t mavlink_get_px4_params(void);
+
+/* Flow + yaw-rate dead reckoning from OPTICAL_FLOW_RAD (flow_odom.h), untouched by
+ * EKF2's vision fusion: loc_task's gate checks fixes against it. */
+flow_odom_t mavlink_get_flow_odom(void);
 
 // ---------------------------------------------------------------------------
 // Telemetry readback

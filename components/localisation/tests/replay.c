@@ -75,7 +75,12 @@ static int body_points(const replay_record_t *r, loc_pt_t *out) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) { fprintf(stderr, "usage: loc_replay ndt|icp|mcl|amcl map.bin scans.bin\n"); return 2; }
+    if (argc != 4 && argc != 5) {
+        fprintf(stderr, "usage: loc_replay ndt|icp|mcl|amcl map.bin scans.bin [indep.bin]\n"
+                        "  indep.bin: independent odometry per scan (count x {x, y, yaw, path} float32),\n"
+                        "  from replay.py --ulog; turns on loc_gate's independent-odometry check\n");
+        return 2;
+    }
     loc_method_t method; loc_map_kind_t kind;
     if (!strcmp(argv[1], "ndt")) { method = LOC_METHOD_NDT; kind = LOC_MAP_NDT; }
     else if (!strcmp(argv[1], "icp")) { method = LOC_METHOD_ICP; kind = LOC_MAP_ICP; }
@@ -98,6 +103,17 @@ int main(int argc, char **argv) {
         return 1;
     }
     const replay_record_t *recs = (const replay_record_t *)(log + sizeof *h);
+    loc_indep_t *indep = NULL;
+    bool indep_ok = false;
+    if (argc == 5) {
+        size_t ilen;
+        float *iv = (float *)read_all(argv[4], &ilen);
+        if (ilen != (size_t)h->count * 4 * sizeof(float)) { fprintf(stderr, "bad indep file %s\n", argv[4]); return 1; }
+        indep = calloc(h->count, sizeof *indep);
+        for (uint32_t i = 0; i < h->count; i++)
+            indep[i] = (loc_indep_t){ { iv[4 * i], iv[4 * i + 1], iv[4 * i + 2] }, iv[4 * i + 3] };
+        indep_ok = true;
+    }
     scan_set_geometry(h->sensor_yaw, h->sensor_offset);
     scan_set_columns((int)h->columns);
     loc_pose_t start = { h->start[0], h->start[1], h->start[2] };
@@ -159,7 +175,7 @@ int main(int argc, char **argv) {
         } else {
             guess = loc_gate_guess(&gate, odom);
             loc_localise(body, n, guess, delta, &res);
-            sent = loc_gate_update(&gate, &cfg, odom, &res, r->t_us);
+            sent = loc_gate_update(&gate, &cfg, odom, indep_ok ? &indep[i] : NULL, &res, r->t_us);
             if ((method == LOC_METHOD_MCL || method == LOC_METHOD_AMCL) && loc_gate_should_reseed(&gate))
                 loc_reset(guess, LOC_GATE_RESEED_XY_M, LOC_GATE_RESEED_YAW_RAD, 777u + i);
         }
