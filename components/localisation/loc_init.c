@@ -49,8 +49,13 @@ void loc_init_search(const loc_init_stack_t *s, loc_pose_t prior, uint32_t seed,
         return;
     }
 
-    const int nxy = (int)(LOC_INIT_XY_HALF_M / LOC_INIT_XY_STEP_M + 0.5f);
-    const int nyaw = (int)(LOC_INIT_YAW_HALF_RAD / LOC_INIT_YAW_STEP_RAD + 0.5f);
+    /* NDT: one match on the stacked scans takes ~150 ms on the ESP32-S3, so the
+     * 5 x 5 x 9 grid took ~34 s and finished after the drone had landed (18 Dec
+     * ndt runs 1-2). NDT's own basin covers the box placement error (+-0.3 m), so
+     * it searches heading only (5 candidates, ~0.8 s). ICP keeps the full grid. */
+    const int nxy = m == LOC_METHOD_NDT ? 0 : (int)(LOC_INIT_XY_HALF_M / LOC_INIT_XY_STEP_M + 0.5f);
+    const int nyaw = m == LOC_METHOD_NDT ? (int)(LOC_INIT_NDT_YAW_HALF_RAD / LOC_INIT_YAW_STEP_RAD + 0.5f)
+                                         : (int)(LOC_INIT_YAW_HALF_RAD / LOC_INIT_YAW_STEP_RAD + 0.5f);
     for (int a = -nyaw; a <= nyaw; a++) {
         for (int i = -nxy; i <= nxy; i++) {
             for (int j = -nxy; j <= nxy; j++) {

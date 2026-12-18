@@ -18,6 +18,7 @@
 #define LOC_INIT_XY_STEP_M      0.2f
 #define LOC_INIT_YAW_HALF_RAD   (10.0f * 3.14159265f / 180.0f)
 #define LOC_INIT_YAW_STEP_RAD   (2.5f * 3.14159265f / 180.0f)
+#define LOC_INIT_NDT_YAW_HALF_RAD (5.0f * 3.14159265f / 180.0f)   /* NDT: heading-only search */
 #define LOC_INIT_MCL_SPREAD_M   0.25f
 #define LOC_INIT_MCL_ROUNDS     10
 
