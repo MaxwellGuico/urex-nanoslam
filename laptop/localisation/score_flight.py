@@ -18,7 +18,10 @@ ap.add_argument('results'); ap.add_argument('run'); ap.add_argument('--subject',
 a = ap.parse_args()
 E = os.path.join(a.results, 'experiments', a.run)
 ev = [json.loads(l) for l in open(os.path.join(E, 'events.jsonl'))]
-mid = [e['mission_id'] for e in ev if e['event'] == 'mission_requested'][-1]   # this run's mission only
+mids = [e['mission_id'] for e in ev if e['event'] == 'mission_requested']
+if not mids:
+    sys.exit(f'{a.run}: no mission was sent (preflight check refused it?)')
+mid = mids[-1]   # this run's mission only
 ph = {}
 for e in ev:
     if e['event'] == 'phase' and e.get('mission_id') == mid:
@@ -26,6 +29,8 @@ for e in ev:
 run = json.load(open(os.path.join(E, 'run.json')))
 tgt = run.get('target') or [run.get('length'), run.get('width')]
 t_to, t_done = ph.get('TAKEOFF'), ph.get('DONE') or ph.get('ABORT')
+if t_to is None:
+    sys.exit(f'{a.run}: never reached TAKEOFF (phases: {", ".join(ph) or "none"})')
 tel = list(csv.DictReader(open(os.path.join(E, 'telemetry.csv'))))
 th = np.array([int(r['host_receive_ns']) for r in tel]) / 1e9
 hd = np.array([float(r['heading_rad']) for r in tel])

@@ -234,3 +234,30 @@ def parse_head(data: bytes) -> dict | None:
     if len(data) != HEAD.size or data[0] != HEAD_TYPE:
         return None
     return dict(zip(HEAD_FIELDS, HEAD.unpack(data)[1:]))
+
+
+# --- PX4 state in the start box (18 Dec) ------------------------------------------
+# A localisation flight needs PX4 to start from about where it booted, square to the
+# start box. Left over from a previous flight (no reboot), a large heading error makes
+# EKF2 reject every vision fix (18 Dec run 27: heading -60 deg in the box, 0 % fused,
+# flew the wrong way). A leftover position is reset by the first fix, so its limit is loose.
+START_MAX_HEADING_DEG = 10.0
+START_MAX_POS_M = 1.0
+
+
+def check_start_pose(packet) -> str | None:
+    """None if PX4's pose in the start box is fit for a localisation flight, else the error text."""
+    hdg = (math.degrees(packet.heading_rad) + 180) % 360 - 180
+    pos = math.hypot(packet.ned_x, packet.ned_y)
+    bad = []
+    if abs(hdg) > START_MAX_HEADING_DEG:
+        bad.append(f'  heading  {hdg:+.1f} deg   (limit +-{START_MAX_HEADING_DEG:.0f} deg)')
+    if pos > START_MAX_POS_M:
+        bad.append(f'  position ({packet.ned_x:+.2f}, {packet.ned_y:+.2f}) m, {pos:.2f} m from where PX4 booted '
+                   f'(limit {START_MAX_POS_M:.1f} m)')
+    if not bad:
+        return None
+    return ('\n' + '='*78 + '\nSTART-BOX CHECK FAILED: mission NOT sent. PX4 still carries the last flight\'s '
+            'position/heading:\n' + '\n'.join(bad) +
+            '\nFix: with the drone square in the start box, reboot the flight controller '
+            '(QGC > Tools > Reboot Vehicle),\n     wait for it to reconnect, then run this command again.\n' + '='*78)

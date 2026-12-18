@@ -14,8 +14,8 @@ from experiment_protocol import HEADER, decode_native, build_experiment
 from protocol import parse_telemetry
 from align_experiment import align, slerp
 
-def telemetry(stamp=1010,boot=42,mode=0,phase=0,mission=0,side=8,hz=15):
-    legacy=struct.pack('<BBfffBbf32sBH',1,0,1.,2.,.3,0,-1,0.,bytes(32),0,65535)
+def telemetry(stamp=1010,boot=42,mode=0,phase=0,mission=0,side=8,hz=15,pos=(1.,2.,.3)):
+    legacy=struct.pack('<BBfffBbf32sBH',1,0,*pos,0,-1,0.,bytes(32),0,65535)
     old=legacy+struct.pack('<HHHBBB4f9fIIB',10,2,2,1,0,6,-.5,.1,.2,0.,1.,0.,0.,0.,0.,0.,0.,0.,0.,stamp,stamp,1)
     timing=struct.pack('<QqIIHBBIBBBBI',stamp*1000-10000,10000,2000,100000,8,1,phase,mission,0,side,hz,mode,boot)
     return old+timing
@@ -410,8 +410,9 @@ def test_mission_only_sent_with_the_right_px4_parameters(tmp_path,ev_ctrl,sent):
             '--output',str(output)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         try:
             assert 'Recording to' in process.stdout.readline()
-            tx.sendto(params_telemetry(ev=-1,age=65535),('127.0.0.1',ports[0])); time.sleep(.05)   # not read yet: wait
-            tx.sendto(params_telemetry(ev=ev_ctrl,eva=.32 if ev_ctrl else .05),('127.0.0.1',ports[0]))
+            box=(.02,-.03,math.radians(1.5))      # freshly rebooted PX4 in the start box
+            tx.sendto(params_telemetry(ev=-1,age=65535,pos=box),('127.0.0.1',ports[0])); time.sleep(.05)   # not read yet
+            tx.sendto(params_telemetry(ev=ev_ctrl,eva=.32 if ev_ctrl else .05,pos=box),('127.0.0.1',ports[0]))
             if not sent:
                 stdout,stderr=process.communicate(timeout=5)
                 assert process.returncode!=0
@@ -423,7 +424,7 @@ def test_mission_only_sent_with_the_right_px4_parameters(tmp_path,ev_ctrl,sent):
             data,_=commands.recvfrom(4096)
             assert len(data)==33 and struct.unpack_from('<b',data,24)[0]==9
             mission=struct.unpack_from('<I',data,3)[0]
-            tx.sendto(params_telemetry(phase=8,mission=mission),('127.0.0.1',ports[0]))
+            tx.sendto(params_telemetry(phase=8,mission=mission,pos=box),('127.0.0.1',ports[0]))
             stdout,stderr=process.communicate(timeout=5)
             assert process.returncode==0,(stdout,stderr)
             assert 'OK   EKF2_EV_CTRL' in stdout
@@ -431,3 +432,14 @@ def test_mission_only_sent_with_the_right_px4_parameters(tmp_path,ev_ctrl,sent):
             assert summary['outcome']=='DONE' and summary['param_check']['EKF2_EV_CTRL']==9
         finally:
             if process.poll() is None: process.kill(); process.wait()
+
+
+def test_start_box_check():
+    """18 Dec run 27: PX4 heading -60 deg in the start box (no reboot) -> refused."""
+    from experiment_protocol import check_start_pose
+    ok=parse_telemetry(params_telemetry(pos=(.02,-.03,math.radians(-2))))
+    assert check_start_pose(ok) is None
+    bad=check_start_pose(parse_telemetry(params_telemetry(pos=(.0,.0,math.radians(-60)))))
+    assert bad and '  heading' in bad and 'Reboot Vehicle' in bad and '  position' not in bad
+    assert '  position' in check_start_pose(parse_telemetry(params_telemetry(pos=(-2.5,7.95,0.))))
+    assert check_start_pose(parse_telemetry(params_telemetry(pos=(0,0,math.radians(359))))) is None   # wraps

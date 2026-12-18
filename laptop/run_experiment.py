@@ -24,7 +24,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'common'))
 from protocol import TelemetryPacket, parse_telemetry, CommandPacket, build_command, CMD_LAND
 from experiment_protocol import (decode_native, build_experiment, mission_waypoints, PHASES, HEAD_FIELDS, parse_head,
-    check_px4_params, expected_flow_scale, EV_PROFILES,
+    check_px4_params, expected_flow_scale, EV_PROFILES, check_start_pose,
                                  map_to_start, read_loc_start)
 from run_naming import next_run_name, profile_label
 
@@ -173,6 +173,9 @@ def main(argv=None):
     ap.add_argument('--flow-scale',type=float,
                     help='Expected SENS_FLOW_SCALE (default: config/px4_expected.json for --drone-id; '
                          'unchecked if the drone is not listed)')
+    ap.add_argument('--skip-start-check',action='store_true',
+                    help='Localisation flights: send even if PX4\'s heading/position in the start box is off '
+                         '(> 10 deg / 1 m from boot; normally means: reboot the flight controller)')
     ap.add_argument('--skip-param-check',action='store_true',
                     help='Send the mission without checking PX4 parameters (firmware older than 18 Dec 2026)')
     ap.add_argument('--loc-wait',type=float,default=60.,
@@ -392,6 +395,13 @@ def main(argv=None):
                                     if verdict.state=='wait':
                                         if not param_wait_said: print(verdict.message,flush=True); param_wait_said=True
                                         continue
+                                    if verdict.ev=='loc' and not args.skip_start_check:
+                                        bad=check_start_pose(packet)
+                                        if bad:
+                                            stats['start_check']=dict(ned_x=packet.ned_x,ned_y=packet.ned_y,
+                                                                      heading_deg=math.degrees(packet.heading_rad))
+                                            event('start_check_failed',**stats['start_check'])
+                                            raise ParamCheckError(bad)
                                     if verdict.expect!=checked_expect:
                                         print(verdict.message,flush=True); event('param_check',**stats['param_check'])
                                         checked_expect=verdict.expect
@@ -456,7 +466,8 @@ def main(argv=None):
             except Exception:
                 land_on_abort(); raise
     except ParamCheckError as exc:
-        stats['outcome']='param_check_failed'; stats['error']=str(exc); print(exc,flush=True)
+        stats['outcome']='start_check_failed' if 'START-BOX' in str(exc) else 'param_check_failed'
+        stats['error']=str(exc); print(exc,flush=True)
     except (OSError,RuntimeError) as exc:
         stats['outcome']='error'; stats['error']=str(exc); print(f'Error: {exc}')
     finally:
